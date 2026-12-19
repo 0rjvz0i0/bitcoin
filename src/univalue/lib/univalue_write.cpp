@@ -161,7 +161,13 @@ struct UniValueOutput {
         *p++ = '\n';
         if (n <= block) {
             // Always store a whole block; the bytes past n are overwritten later.
+#ifdef __SSE2__
+            const __m128i spaces = _mm_set1_epi8(' ');
+            for (size_t off = 0; off < block; off += 16)
+                _mm_storeu_si128(reinterpret_cast<__m128i*>(p + off), spaces);
+#else
             std::memset(p, ' ', block);
+#endif
         } else {
             std::memset(p, ' ', n);
         }
@@ -237,6 +243,32 @@ static void append_json_string(const std::string& inS, UniValueOutput& out)
     out.put(data + run_start, size - run_start);
 
     out.put('"');
+}
+
+// Appends an optional comma, the quoted and escaped key, the colon and, for
+// pretty output, a space.
+static void append_json_key(const std::string& key, UniValueOutput& out, bool comma, bool pretty)
+{
+    const size_t size = key.size();
+    const char* const data = key.data();
+    if (!needs_escape(data, size)) {
+        char* p = out.reserve(size + 5);
+        if (comma) *p++ = ',';
+        *p++ = '"';
+        copy_bytes(p, data, size);
+        p += size;
+        *p++ = '"';
+        *p++ = ':';
+        if (pretty) *p++ = ' ';
+        out.cur = p;
+        return;
+    }
+    if (comma) out.put(',');
+    append_json_string(key, out);
+    if (pretty)
+        out.put2(':', ' ');
+    else
+        out.put(':');
 }
 
 std::string UniValue::write(unsigned int prettyIndent,
@@ -324,20 +356,15 @@ void UniValue::writeObject(unsigned int prettyIndent, unsigned int indentLevel, 
         s.newline_indent(false, prettyIndent * indentLevel);
 
     for (unsigned int i = 0; i < keys.size(); i++) {
-        append_json_string(keys[i], s);
-        if (prettyIndent)
-            s.put2(':', ' ');
-        else
-            s.put(':');
+        // In compact output the comma separating this member from the previous
+        // one is written together with the key.
+        append_json_key(keys[i], s, i != 0 && !prettyIndent, prettyIndent != 0);
         values[i].writeValue(prettyIndent, indentLevel + 1, s);
-        const bool more = i != (values.size() - 1);
         if (prettyIndent) {
-            if (more)
+            if (i != (values.size() - 1))
                 s.newline_indent(true, prettyIndent * indentLevel);
             else
                 s.newline_indent(false, prettyIndent * (indentLevel - 1));
-        } else if (more) {
-            s.put(',');
         }
     }
 

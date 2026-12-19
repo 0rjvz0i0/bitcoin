@@ -39,18 +39,22 @@ public:
                                    std::is_signed_v<T> || std::is_unsigned_v<T> || // setInt
                                    std::is_constructible_v<std::string, T>,        // setStr
                                bool> = true>
-    UniValue(Ref&& val)
+    UniValue(Ref&& v)
     {
         if constexpr (std::is_floating_point_v<T>) {
-            setFloat(val);
+            setFloat(v);
         } else if constexpr (std::is_same_v<bool, T>) {
-            setBool(val);
+            setBool(v);
         } else if constexpr (std::is_signed_v<T>) {
-            setInt(int64_t{val});
+            setInt(int64_t{v});
         } else if constexpr (std::is_unsigned_v<T>) {
-            setInt(uint64_t{val});
+            setInt(uint64_t{v});
+        } else if constexpr (std::is_same_v<std::string, T>) {
+            // A new value is empty already: store the string directly.
+            typ = VSTR;
+            val = std::forward<Ref>(v);
         } else {
-            setStr(std::string{std::forward<Ref>(val)});
+            setStr(std::string{std::forward<Ref>(v)});
         }
     }
 
