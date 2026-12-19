@@ -7,7 +7,7 @@
 #define BITCOIN_UNIVALUE_INCLUDE_UNIVALUE_UTFFILTER_H
 
 #include <cstddef>
-#include <string>
+#include <cstring>
 
 /**
  * Filter that generates and validates UTF-8, as well as collates UTF-16
@@ -16,16 +16,20 @@
 class JSONUTF8StringFilter
 {
 public:
-    explicit JSONUTF8StringFilter(std::string& s)
-        : str(s)
+    // The output is written at out. It must have room for as many bytes as the
+    // filter is given: the output is never longer than the input.
+    explicit JSONUTF8StringFilter(char* out)
+        : cur(out)
     {
     }
+    // The end of the output written so far
+    char* end() const { return cur; }
     // Write single 8-bit char (may be part of UTF-8 sequence)
     void push_back(unsigned char ch)
     {
         if (state == 0) {
             if (ch < 0x80) // 7-bit ASCII, fast direct pass-through
-                str.push_back(ch);
+                *cur++ = static_cast<char>(ch);
             else if (ch < 0xc0) // Mid-sequence character, invalid in this state
                 is_valid = false;
             else if (ch < 0xe0) { // Start of 2-byte sequence
@@ -52,7 +56,8 @@ public:
     void push_back_run(const char* data, size_t len)
     {
         if (state == 0) {
-            str.append(data, len);
+            std::memcpy(cur, data, len);
+            cur += len;
         } else {
             for (size_t i = 0; i < len; ++i) push_back(static_cast<unsigned char>(data[i]));
         }
@@ -90,7 +95,7 @@ public:
         return is_valid;
     }
 private:
-    std::string &str;
+    char* cur;
     bool is_valid{true};
     // Current UTF-8 decoding state
     unsigned int codepoint{0};
@@ -111,19 +116,19 @@ private:
     void append_codepoint(unsigned int codepoint_)
     {
         if (codepoint_ <= 0x7f)
-            str.push_back((char)codepoint_);
+            *cur++ = (char)codepoint_;
         else if (codepoint_ <= 0x7FF) {
-            str.push_back((char)(0xC0 | (codepoint_ >> 6)));
-            str.push_back((char)(0x80 | (codepoint_ & 0x3F)));
+            *cur++ = (char)(0xC0 | (codepoint_ >> 6));
+            *cur++ = (char)(0x80 | (codepoint_ & 0x3F));
         } else if (codepoint_ <= 0xFFFF) {
-            str.push_back((char)(0xE0 | (codepoint_ >> 12)));
-            str.push_back((char)(0x80 | ((codepoint_ >> 6) & 0x3F)));
-            str.push_back((char)(0x80 | (codepoint_ & 0x3F)));
+            *cur++ = (char)(0xE0 | (codepoint_ >> 12));
+            *cur++ = (char)(0x80 | ((codepoint_ >> 6) & 0x3F));
+            *cur++ = (char)(0x80 | (codepoint_ & 0x3F));
         } else if (codepoint_ <= 0x1FFFFF) {
-            str.push_back((char)(0xF0 | (codepoint_ >> 18)));
-            str.push_back((char)(0x80 | ((codepoint_ >> 12) & 0x3F)));
-            str.push_back((char)(0x80 | ((codepoint_ >> 6) & 0x3F)));
-            str.push_back((char)(0x80 | (codepoint_ & 0x3F)));
+            *cur++ = (char)(0xF0 | (codepoint_ >> 18));
+            *cur++ = (char)(0x80 | ((codepoint_ >> 12) & 0x3F));
+            *cur++ = (char)(0x80 | ((codepoint_ >> 6) & 0x3F));
+            *cur++ = (char)(0x80 | (codepoint_ & 0x3F));
         }
     }
 };

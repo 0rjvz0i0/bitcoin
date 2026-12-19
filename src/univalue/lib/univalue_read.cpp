@@ -166,23 +166,54 @@ static enum jtokentype scanNumber(const char*& raw, const char* end)
     return JTOK_NUMBER;
 }
 
+// Returns the closing quote of the string whose contents start at p, or end if
+// there is none. A quote preceded by an odd number of backslashes is escaped.
+static const char* findClosingQuote(const char* p, const char* end)
+{
+    const char* const start = p;
+    while (p < end) {
+        const char* const quote = static_cast<const char*>(std::memchr(p, '"', end - p));
+        if (!quote)
+            break;
+        const char* first = quote;
+        while (first > start && first[-1] == '\\')
+            first--;
+        if ((quote - first) % 2 == 0)
+            return quote;
+        p = quote + 1;
+    }
+    return end;
+}
+
 // Scans the string that starts with the quote at raw and, on success, advances
 // raw past the closing quote.
-static enum jtokentype scanString(std::string& tokenVal, const char*& raw, const char* end)
+// If the caller has found the end of the plain printable ASCII prefix of the
+// string already, it passes it as plainEnd.
+static enum jtokentype scanString(std::string& tokenVal, const char*& raw, const char* end,
+                                  const char* plainEnd = nullptr)
 {
     raw++;                                    // skip "
 
     // Most strings are plain printable ASCII: store those directly.
     const char *plainStart = raw;
-    raw = skipPlain(raw, end);
+    raw = plainEnd ? plainEnd : skipPlain(raw, end);
     if (raw < end && *raw == '"') {
         tokenVal.assign(plainStart, raw);
         raw++;                                // skip "
         return JTOK_STRING;
     }
 
-    std::string valStr(plainStart, raw);
-    JSONUTF8StringFilter writer(valStr);
+    // The decoded string is never longer than the text between the quotes, so
+    // it is built in a buffer of that size.
+    const char* const stop = findClosingQuote(raw, end);
+    if (stop == end)
+        return JTOK_ERR;
+    const size_t capacity = stop - plainStart;
+    char stackBuf[256];
+    std::string heapBuf;
+    char* const base = capacity > sizeof(stackBuf) ? (heapBuf.resize(capacity), &heapBuf[0]) : stackBuf;
+    std::memcpy(base, plainStart, raw - plainStart);
+    JSONUTF8StringFilter writer(base + (raw - plainStart));
 
     while (true) {
         if (raw >= end || (unsigned char)*raw < 0x20)
@@ -243,7 +274,7 @@ static enum jtokentype scanString(std::string& tokenVal, const char*& raw, const
 
     if (!writer.finalize())
         return JTOK_ERR;
-    tokenVal = std::move(valStr);
+    tokenVal.assign(base, writer.end());
     return JTOK_STRING;
 }
 
@@ -370,7 +401,7 @@ static inline enum jtokentype nextToken(std::string& tokenVal, std::string_view&
                 raw = stop + 1;
                 return JTOK_STRING;
             }
-            const enum jtokentype tok = scanString(tokenVal, p, end);
+            const enum jtokentype tok = scanString(tokenVal, p, end, stop);
             if (tok == JTOK_STRING) raw = p;
             return tok;
             }
@@ -476,22 +507,16 @@ bool UniValue::read_impl(std::string_view str_in)
     do {
         last_tok = tok;
 
-        // The comma after a value and the colon after an object key are by far
-        // the most common tokens that need no further processing: handle them
-        // here, with the same effect as going through the token switch below.
-        if (expectMask == EXP_NOT_VALUE || expectMask == EXP_COLON) {
+        // The comma after a value is by far the most common token that needs
+        // no further processing: handle it here, with the same effect as going
+        // through the token switch below.
+        if (expectMask == EXP_NOT_VALUE) {
             while (raw < end && json_isspace(*raw))
                 raw++;
-            if (raw < end) {
-                if (*raw == ',' && expectMask == EXP_NOT_VALUE) {
-                    raw++;
-                    expectMask = stack.back()->typ == VOBJ ? EXP_OBJ_NAME : EXP_ARR_VALUE;
-                    last_tok = JTOK_COMMA;
-                } else if (*raw == ':' && expectMask == EXP_COLON) {
-                    raw++;
-                    expectMask = EXP_VALUE;
-                    last_tok = JTOK_COLON;
-                }
+            if (raw < end && *raw == ',') {
+                raw++;
+                expectMask = stack.back()->typ == VOBJ ? EXP_OBJ_NAME : EXP_ARR_VALUE;
+                last_tok = JTOK_COMMA;
             }
         }
 
@@ -657,6 +682,16 @@ bool UniValue::read_impl(std::string_view str_in)
                 else
                     top->keys.push_back(std::move(tokenVal));
                 clearExpect(OBJ_NAME);
+                // The colon after a key is read here, with the same effect as
+                // going through the token switch for it.
+                while (raw < end && json_isspace(*raw))
+                    raw++;
+                if (raw < end && *raw == ':') {
+                    raw++;
+                    expectMask = EXP_VALUE;
+                    tok = JTOK_COLON;
+                    break;
+                }
                 setExpect(COLON);
             } else {
                 if (!stack.size()) {

@@ -409,7 +409,7 @@ const UniValue& UniValue::operator[](size_t index) const
     if (index >= values.size())
         return NullUniValue;
 
-    return values.at(index);
+    return values[index];
 }
 
 void UniValue::checkType(const VType& expected) const
@@ -441,7 +441,7 @@ const UniValue& UniValue::find_value(std::string_view key) const
     const std::string* const last = first + keys.size();
     for (const std::string* k = first; k != last; ++k) {
         if (keyEquals(*k, key)) {
-            return values.at(k - first);
+            return values[k - first];
         }
     }
     return NullUniValue;
