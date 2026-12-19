@@ -172,7 +172,19 @@ enum jtokentype getJsonToken(std::string& tokenVal, unsigned int& consumed,
     case '"': {
         raw++;                                // skip "
 
-        std::string valStr;
+        // Most strings are plain printable ASCII: store those directly.
+        const char *plainStart = raw;
+        while (raw < end && (unsigned char)*raw >= 0x20 &&
+               (unsigned char)*raw < 0x80 && *raw != '"' && *raw != '\\')
+            raw++;
+        if (raw < end && *raw == '"') {
+            tokenVal.assign(plainStart, raw);
+            raw++;                            // skip "
+            consumed = (raw - rawStart);
+            return JTOK_STRING;
+        }
+
+        std::string valStr(plainStart, raw);
         JSONUTF8StringFilter writer(valStr);
 
         while (true) {
@@ -425,14 +437,13 @@ bool UniValue::read_impl(std::string_view str_in)
             }
 
         case JTOK_NUMBER: {
-            UniValue tmpVal(VNUM, std::move(tokenVal));
             if (!stack.size()) {
-                *this = std::move(tmpVal);
+                *this = UniValue(VNUM, std::move(tokenVal));
                 break;
             }
 
             UniValue *top = stack.back();
-            top->values.push_back(std::move(tmpVal));
+            top->values.emplace_back(VNUM, std::move(tokenVal));
 
             setExpect(NOT_VALUE);
             break;
@@ -445,13 +456,12 @@ bool UniValue::read_impl(std::string_view str_in)
                 clearExpect(OBJ_NAME);
                 setExpect(COLON);
             } else {
-                UniValue tmpVal(VSTR, std::move(tokenVal));
                 if (!stack.size()) {
-                    *this = std::move(tmpVal);
+                    *this = UniValue(VSTR, std::move(tokenVal));
                     break;
                 }
                 UniValue *top = stack.back();
-                top->values.push_back(std::move(tmpVal));
+                top->values.emplace_back(VSTR, std::move(tokenVal));
             }
 
             setExpect(NOT_VALUE);

@@ -7,10 +7,12 @@
 
 #include <charconv>
 #include <cmath>
+#include <cstring>
 #include <iomanip>
 #include <map>
 #include <sstream>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -165,10 +167,19 @@ void UniValue::getObjMap(std::map<std::string,UniValue>& kv) const
         kv[keys[i]] = values[i];
 }
 
+// Keys in an object frequently share a length, so reject on the first
+// character before falling back to a full comparison.
+static inline bool keyEquals(const std::string& candidate, std::string_view key)
+{
+    if (candidate.size() != key.size()) return false;
+    if (key.empty()) return true;
+    return candidate[0] == key[0] && std::memcmp(candidate.data(), key.data(), key.size()) == 0;
+}
+
 bool UniValue::findKey(const std::string& key, size_t& retIdx) const
 {
     for (size_t i = 0; i < keys.size(); i++) {
-        if (keys[i] == key) {
+        if (keyEquals(keys[i], key)) {
             retIdx = i;
             return true;
         }
@@ -245,7 +256,7 @@ const char *uvTypeName(UniValue::VType t)
 const UniValue& UniValue::find_value(std::string_view key) const
 {
     for (unsigned int i = 0; i < keys.size(); ++i) {
-        if (keys[i] == key) {
+        if (keyEquals(keys[i], key)) {
             return values.at(i);
         }
     }
