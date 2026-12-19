@@ -53,6 +53,33 @@ static const char *hatoui(const char *first, const char *last,
     return first;
 }
 
+// Returns true if all 8 bytes in x are plain printable ASCII: no control
+// characters, no bytes >= 0x80, no '"' and no '\\'.
+static inline bool is_plain_block(uint64_t x)
+{
+    constexpr uint64_t ones = 0x0101010101010101ULL;
+    constexpr uint64_t highs = 0x8080808080808080ULL;
+    const auto has_zero = [](uint64_t v) { return (v - ones) & ~v & highs; };
+    const uint64_t control = (x - ones * 0x20) & ~x & highs;
+    return ((x & highs) | control | has_zero(x ^ (ones * '"')) | has_zero(x ^ (ones * '\\'))) == 0;
+}
+
+// Returns a pointer to the first byte in [raw, end) that is not plain
+// printable ASCII (see above), or end if there is none.
+static inline const char* skipPlain(const char* raw, const char* end)
+{
+    while (end - raw >= 8) {
+        uint64_t block;
+        std::memcpy(&block, raw, sizeof(block));
+        if (!is_plain_block(block)) break;
+        raw += 8;
+    }
+    while (raw < end && (unsigned char)*raw >= 0x20 &&
+           (unsigned char)*raw < 0x80 && *raw != '"' && *raw != '\\')
+        raw++;
+    return raw;
+}
+
 enum jtokentype getJsonToken(std::string& tokenVal, unsigned int& consumed,
                             const char *raw, const char *end)
 {
@@ -174,9 +201,7 @@ enum jtokentype getJsonToken(std::string& tokenVal, unsigned int& consumed,
 
         // Most strings are plain printable ASCII: store those directly.
         const char *plainStart = raw;
-        while (raw < end && (unsigned char)*raw >= 0x20 &&
-               (unsigned char)*raw < 0x80 && *raw != '"' && *raw != '\\')
-            raw++;
+        raw = skipPlain(raw, end);
         if (raw < end && *raw == '"') {
             tokenVal.assign(plainStart, raw);
             raw++;                            // skip "
@@ -193,9 +218,7 @@ enum jtokentype getJsonToken(std::string& tokenVal, unsigned int& consumed,
 
             // Pass through a run of plain printable ASCII in one go
             const char *run = raw;
-            while (raw < end && (unsigned char)*raw >= 0x20 &&
-                   (unsigned char)*raw < 0x80 && *raw != '"' && *raw != '\\')
-                raw++;
+            raw = skipPlain(raw, end);
             if (raw != run) {
                 writer.push_back_run(run, raw - run);
                 continue;
