@@ -40,6 +40,48 @@ static inline bool has_escape16(const char* p)
 }
 #endif
 
+static inline uint64_t load64(const char* p)
+{
+    uint64_t x;
+    std::memcpy(&x, p, sizeof(x));
+    return x;
+}
+
+static inline uint32_t load32(const char* p)
+{
+    uint32_t x;
+    std::memcpy(&x, p, sizeof(x));
+    return x;
+}
+
+// Returns true if any of the n bytes at p needs escaping. The last block of a
+// string overlaps the previous one instead of being scanned byte by byte.
+static bool needs_escape(const char* p, size_t n)
+{
+    size_t i = 0;
+#ifdef __SSE2__
+    if (n >= 16) {
+        for (; i + 16 < n; i += 16) {
+            if (has_escape16(p + i)) return true;
+        }
+        return has_escape16(p + n - 16);
+    }
+#endif
+    if (n >= 8) {
+        for (; i + 8 < n; i += 8) {
+            if (has_escape(load64(p + i))) return true;
+        }
+        return has_escape(load64(p + n - 8));
+    }
+    if (n >= 4) {
+        return has_escape(load32(p) | uint64_t{load32(p + n - 4)} << 32);
+    }
+    for (; i < n; i++) {
+        if (escapes[static_cast<unsigned char>(p[i])]) return true;
+    }
+    return false;
+}
+
 // Appends the quoted and escaped form of inS to outS.
 static void append_json_string(const std::string& inS, std::string& outS)
 {
@@ -47,6 +89,11 @@ static void append_json_string(const std::string& inS, std::string& outS)
 
     const size_t size = inS.size();
     const char* const data = inS.data();
+    if (!needs_escape(data, size)) {
+        outS.append(data, size);
+        outS += '"';
+        return;
+    }
     size_t run_start = 0;
     size_t i = 0;
     while (i < size) {
