@@ -31,7 +31,8 @@ public:
     };
 
     UniValue() { typ = VNULL; }
-    UniValue(UniValue::VType type, std::string str = {}) : typ{type}, val{std::move(str)} {}
+    UniValue(UniValue::VType type) : typ{type} {}
+    UniValue(UniValue::VType type, std::string str) : typ{type}, val{std::move(str)} {}
     UniValue(UniValue::VType type, const char* data, size_t size) : typ{type}, val(data, size) {}
     template <typename Ref, typename T = std::remove_cv_t<std::remove_reference_t<Ref>>,
               std::enable_if_t<std::is_floating_point_v<T> ||                      // setFloat
@@ -39,22 +40,20 @@ public:
                                    std::is_signed_v<T> || std::is_unsigned_v<T> || // setInt
                                    std::is_constructible_v<std::string, T>,        // setStr
                                bool> = true>
-    UniValue(Ref&& v)
+    UniValue(Ref&& v) : val(InitialStr<T>(std::forward<Ref>(v)))
     {
+        // A new value is empty already: no need to clear it first.
         if constexpr (std::is_floating_point_v<T>) {
-            setFloat(v);
+            assignFloat(v);
         } else if constexpr (std::is_same_v<bool, T>) {
-            setBool(v);
+            typ = VBOOL;
+            if (v) val = "1";
         } else if constexpr (std::is_signed_v<T>) {
-            setInt(int64_t{v});
+            assignInt(int64_t{v});
         } else if constexpr (std::is_unsigned_v<T>) {
-            setInt(uint64_t{v});
-        } else if constexpr (std::is_same_v<std::string, T>) {
-            // A new value is empty already: store the string directly.
-            typ = VSTR;
-            val = std::forward<Ref>(v);
+            assignInt(uint64_t{v});
         } else {
-            setStr(std::string{std::forward<Ref>(v)});
+            typ = VSTR;
         }
     }
 
@@ -114,6 +113,24 @@ private:
     std::string val;                       // numbers are stored as C++ strings
     std::vector<std::string> keys;
     std::vector<UniValue> values;
+
+    // The initial text of a value built from v: the string itself for string
+    // types, empty for numbers and booleans.
+    template <typename T, typename Ref>
+    static std::string InitialStr(Ref&& v)
+    {
+        if constexpr (std::is_floating_point_v<T> || std::is_same_v<bool, T> || std::is_signed_v<T> ||
+                      std::is_unsigned_v<T>) {
+            return std::string{};
+        } else {
+            return std::string(std::forward<Ref>(v));
+        }
+    }
+    // Store a number in val and make this a number. They do not clear keys and
+    // values, which the callers have to do unless the value is new.
+    void assignInt(uint64_t val_);
+    void assignInt(int64_t val_);
+    void assignFloat(double val_);
 
     void checkType(const VType& expected) const;
     bool findKey(const std::string& key, size_t& retIdx) const;

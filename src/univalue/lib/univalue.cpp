@@ -60,23 +60,33 @@ void UniValue::setNumStr(std::string str)
     val = std::move(str);
 }
 
-void UniValue::setInt(uint64_t val_)
+void UniValue::assignInt(uint64_t val_)
 {
     // Decimal digits are always a valid JSON number, no need to validate.
     char buf[24];
     const auto res = std::to_chars(buf, buf + sizeof(buf), val_);
-    clear();
     typ = VNUM;
     val.assign(buf, res.ptr);
 }
 
-void UniValue::setInt(int64_t val_)
+void UniValue::assignInt(int64_t val_)
 {
     char buf[24];
     const auto res = std::to_chars(buf, buf + sizeof(buf), val_);
-    clear();
     typ = VNUM;
     val.assign(buf, res.ptr);
+}
+
+void UniValue::setInt(uint64_t val_)
+{
+    clear();
+    assignInt(val_);
+}
+
+void UniValue::setInt(int64_t val_)
+{
+    clear();
+    assignInt(val_);
 }
 
 #ifdef __SIZEOF_INT128__
@@ -197,21 +207,19 @@ char* FormatFloat16(char* out, double val)
 } // namespace
 #endif // __SIZEOF_INT128__
 
-void UniValue::setFloat(double val_)
+void UniValue::assignFloat(double val_)
 {
     if (std::isfinite(val_)) {
         // Same as streaming with setprecision(16); finite output is always a valid JSON number.
         char buf[64];
 #ifdef __SIZEOF_INT128__
         if (char* const fast_end = FormatFloat16(buf, val_)) {
-            clear();
             typ = VNUM;
             val.assign(buf, fast_end);
             return;
         }
 #endif
         const auto res = std::to_chars(buf, buf + sizeof(buf), val_, std::chars_format::general, 16);
-        clear();
         typ = VNUM;
         val.assign(buf, res.ptr);
         return;
@@ -222,6 +230,13 @@ void UniValue::setFloat(double val_)
     oss << std::setprecision(16) << val_;
 
     return setNumStr(oss.str());
+}
+
+void UniValue::setFloat(double val_)
+{
+    assignFloat(val_);
+    keys.clear();
+    values.clear();
 }
 
 void UniValue::setStr(std::string str)
