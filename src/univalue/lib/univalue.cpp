@@ -120,7 +120,9 @@ void UniValue::setObject()
 template <typename T>
 static inline void reserveFirst(std::vector<T>& vec)
 {
-    if (vec.capacity() == 0) vec.reserve(8);
+    // Sized so that the values of most containers fit without reallocating,
+    // while a vector of values stays within the allocator's small-block cache.
+    if (vec.capacity() == 0) vec.reserve(sizeof(T) > 64 ? 11 : 13);
 }
 
 void UniValue::push_back(UniValue val)
