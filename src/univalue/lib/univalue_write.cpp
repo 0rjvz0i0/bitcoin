@@ -8,6 +8,7 @@
 #include <algorithm>
 #include <cstdint>
 #include <cstring>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -118,16 +119,14 @@ static bool needs_escape(const char* p, size_t n)
     return false;
 }
 
-// Output buffer of write(): the result string is kept resized to the room
-// available, bytes are stored through a cursor, and finish() trims it to the
-// bytes written.
+// Output buffer of write(): bytes are stored through a cursor into a buffer
+// that starts on the stack and moves to the heap when it runs out of room.
+// The buffer is never zero-filled; finish() copies the bytes written into the
+// result string.
 struct UniValueOutput {
-    explicit UniValueOutput(std::string& s) : str(s)
-    {
-        str.resize(1024);
-        cur = str.data();
-        end = cur + str.size();
-    }
+    UniValueOutput() : cur(inline_buf), begin(inline_buf), end(inline_buf + sizeof(inline_buf)) {}
+    UniValueOutput(const UniValueOutput&) = delete;
+    UniValueOutput& operator=(const UniValueOutput&) = delete;
 
     // Makes room for n more bytes and returns the write position.
     char* reserve(size_t n)
@@ -146,26 +145,49 @@ struct UniValueOutput {
         cur += n;
     }
     void put(const char* data) { put(data, std::strlen(data)); }
-    void fill(size_t n, char c)
+    void put2(char a, char b)
     {
-        std::memset(reserve(n), c, n);
-        cur += n;
+        char* p = reserve(2);
+        p[0] = a;
+        p[1] = b;
+        cur = p + 2;
     }
-    void finish() { str.resize(cur - str.data()); }
+    // Writes an optional comma, a newline and n spaces.
+    void newline_indent(bool comma, size_t n)
+    {
+        static constexpr size_t block = 64;
+        char* p = reserve(n + block + 2);
+        if (comma) *p++ = ',';
+        *p++ = '\n';
+        if (n <= block) {
+            // Always store a whole block; the bytes past n are overwritten later.
+            std::memset(p, ' ', block);
+        } else {
+            std::memset(p, ' ', n);
+        }
+        cur = p + n;
+    }
+    std::string finish() const { return std::string(begin, cur - begin); }
 
     char* cur;
 
 private:
     void grow(size_t n)
     {
-        const size_t used = cur - str.data();
-        str.resize(std::max(str.size() * 2, used + n));
-        cur = str.data() + used;
-        end = str.data() + str.size();
+        const size_t used = cur - begin;
+        const size_t new_size = std::max<size_t>((end - begin) * 2, used + n);
+        std::unique_ptr<char[]> bigger{new char[new_size]};
+        std::memcpy(bigger.get(), begin, used);
+        heap = std::move(bigger);
+        begin = heap.get();
+        cur = begin + used;
+        end = begin + new_size;
     }
 
-    std::string& str;
+    char* begin;
     char* end;
+    std::unique_ptr<char[]> heap;
+    char inline_buf[1024];
 };
 
 // Appends the quoted and escaped form of inS to out.
@@ -220,8 +242,7 @@ static void append_json_string(const std::string& inS, UniValueOutput& out)
 std::string UniValue::write(unsigned int prettyIndent,
                             unsigned int indentLevel) const
 {
-    std::string s;
-    UniValueOutput out(s);
+    UniValueOutput out;
 
     unsigned int modIndent = indentLevel;
     if (modIndent == 0)
@@ -229,8 +250,7 @@ std::string UniValue::write(unsigned int prettyIndent,
 
     writeValue(prettyIndent, modIndent, out);
 
-    out.finish();
-    return s;
+    return out.finish();
 }
 
 // NOLINTNEXTLINE(misc-no-recursion)
@@ -261,35 +281,32 @@ void UniValue::writeValue(unsigned int prettyIndent, unsigned int indentLevel, U
     }
 }
 
-static void indentStr(unsigned int prettyIndent, unsigned int indentLevel, UniValueOutput& s)
-{
-    s.fill(prettyIndent * indentLevel, ' ');
-}
-
 // NOLINTNEXTLINE(misc-no-recursion)
 void UniValue::writeArray(unsigned int prettyIndent, unsigned int indentLevel, UniValueOutput& s) const
 {
     s.put('[');
+    if (values.empty()) {
+        if (prettyIndent)
+            s.newline_indent(false, prettyIndent * (indentLevel - 1));
+        s.put(']');
+        return;
+    }
     if (prettyIndent)
-        s.put('\n');
+        s.newline_indent(false, prettyIndent * indentLevel);
 
     for (unsigned int i = 0; i < values.size(); i++) {
-        if (prettyIndent)
-            indentStr(prettyIndent, indentLevel, s);
         values[i].writeValue(prettyIndent, indentLevel + 1, s);
         const bool more = i != (values.size() - 1);
         if (prettyIndent) {
             if (more)
-                s.put(",\n", 2);
+                s.newline_indent(true, prettyIndent * indentLevel);
             else
-                s.put('\n');
+                s.newline_indent(false, prettyIndent * (indentLevel - 1));
         } else if (more) {
             s.put(',');
         }
     }
 
-    if (prettyIndent)
-        indentStr(prettyIndent, indentLevel - 1, s);
     s.put(']');
 }
 
@@ -297,30 +314,32 @@ void UniValue::writeArray(unsigned int prettyIndent, unsigned int indentLevel, U
 void UniValue::writeObject(unsigned int prettyIndent, unsigned int indentLevel, UniValueOutput& s) const
 {
     s.put('{');
+    if (keys.empty()) {
+        if (prettyIndent)
+            s.newline_indent(false, prettyIndent * (indentLevel - 1));
+        s.put('}');
+        return;
+    }
     if (prettyIndent)
-        s.put('\n');
+        s.newline_indent(false, prettyIndent * indentLevel);
 
     for (unsigned int i = 0; i < keys.size(); i++) {
-        if (prettyIndent)
-            indentStr(prettyIndent, indentLevel, s);
         append_json_string(keys[i], s);
         if (prettyIndent)
-            s.put(": ", 2);
+            s.put2(':', ' ');
         else
             s.put(':');
         values[i].writeValue(prettyIndent, indentLevel + 1, s);
         const bool more = i != (values.size() - 1);
         if (prettyIndent) {
             if (more)
-                s.put(",\n", 2);
+                s.newline_indent(true, prettyIndent * indentLevel);
             else
-                s.put('\n');
+                s.newline_indent(false, prettyIndent * (indentLevel - 1));
         } else if (more) {
             s.put(',');
         }
     }
 
-    if (prettyIndent)
-        indentStr(prettyIndent, indentLevel - 1, s);
     s.put('}');
 }
