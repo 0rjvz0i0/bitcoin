@@ -258,6 +258,14 @@ enum jtokentype getJsonToken(std::string& tokenVal, unsigned int& consumed,
     }
 }
 
+// Containers are usually filled with several elements: start with a small
+// capacity instead of reallocating at sizes 1, 2 and 4.
+template <typename T>
+static inline void reserveFirst(std::vector<T>& vec)
+{
+    if (vec.capacity() == 0) vec.reserve(4);
+}
+
 enum expect_bits : unsigned {
     EXP_OBJ_NAME = (1U << 0),
     EXP_COLON = (1U << 1),
@@ -350,6 +358,7 @@ bool UniValue::read_impl(std::string_view str_in)
                 stack.push_back(this);
             } else {
                 UniValue *top = stack.back();
+                reserveFirst(top->values);
                 top->values.emplace_back(utyp);
 
                 UniValue *newTop = &(top->values.back());
@@ -430,6 +439,7 @@ bool UniValue::read_impl(std::string_view str_in)
             }
 
             UniValue *top = stack.back();
+            reserveFirst(top->values);
             top->values.push_back(std::move(tmpVal));
 
             setExpect(NOT_VALUE);
@@ -443,6 +453,7 @@ bool UniValue::read_impl(std::string_view str_in)
             }
 
             UniValue *top = stack.back();
+            reserveFirst(top->values);
             top->values.emplace_back(VNUM, std::move(tokenVal));
 
             setExpect(NOT_VALUE);
@@ -452,6 +463,7 @@ bool UniValue::read_impl(std::string_view str_in)
         case JTOK_STRING: {
             if (expect(OBJ_NAME)) {
                 UniValue *top = stack.back();
+                reserveFirst(top->keys);
                 top->keys.push_back(std::move(tokenVal));
                 clearExpect(OBJ_NAME);
                 setExpect(COLON);
@@ -461,6 +473,7 @@ bool UniValue::read_impl(std::string_view str_in)
                     break;
                 }
                 UniValue *top = stack.back();
+                reserveFirst(top->values);
                 top->values.emplace_back(VSTR, std::move(tokenVal));
             }
 

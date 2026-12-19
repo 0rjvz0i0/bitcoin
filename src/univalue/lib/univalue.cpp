@@ -115,10 +115,19 @@ void UniValue::setObject()
     typ = VOBJ;
 }
 
+// Containers are usually filled with several elements: start with a small
+// capacity instead of reallocating at sizes 1, 2 and 4.
+template <typename T>
+static inline void reserveFirst(std::vector<T>& vec)
+{
+    if (vec.capacity() == 0) vec.reserve(4);
+}
+
 void UniValue::push_back(UniValue val)
 {
     checkType(VARR);
 
+    reserveFirst(values);
     values.push_back(std::move(val));
 }
 
@@ -133,6 +142,8 @@ void UniValue::pushKVEnd(std::string key, UniValue val)
 {
     checkType(VOBJ);
 
+    reserveFirst(keys);
+    reserveFirst(values);
     keys.push_back(std::move(key));
     values.push_back(std::move(val));
 }
@@ -142,10 +153,14 @@ void UniValue::pushKV(std::string key, UniValue val)
     checkType(VOBJ);
 
     size_t idx;
-    if (findKey(key, idx))
+    if (findKey(key, idx)) {
         values[idx] = std::move(val);
-    else
-        pushKVEnd(std::move(key), std::move(val));
+        return;
+    }
+    reserveFirst(keys);
+    reserveFirst(values);
+    keys.push_back(std::move(key));
+    values.push_back(std::move(val));
 }
 
 void UniValue::pushKVs(UniValue obj)
