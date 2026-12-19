@@ -13,6 +13,10 @@
 #include <utility>
 #include <vector>
 
+#ifdef __SSE2__
+#include <emmintrin.h>
+#endif
+
 /*
  * According to stackexchange, the original json test suite wanted
  * to limit depth to 22.  Widely-deployed PHP bails at depth 512,
@@ -68,6 +72,20 @@ static inline bool is_plain_block(uint64_t x)
 // printable ASCII (see above), or end if there is none.
 static inline const char* skipPlain(const char* raw, const char* end)
 {
+#ifdef __SSE2__
+    // 16 bytes at a time; the movemask locates the first byte that is not plain.
+    while (end - raw >= 16) {
+        const __m128i x = _mm_loadu_si128(reinterpret_cast<const __m128i*>(raw));
+        const __m128i control = _mm_cmpeq_epi8(_mm_min_epu8(x, _mm_set1_epi8(0x1f)), x);
+        const __m128i quote = _mm_cmpeq_epi8(x, _mm_set1_epi8('"'));
+        const __m128i backslash = _mm_cmpeq_epi8(x, _mm_set1_epi8('\\'));
+        const __m128i special = _mm_or_si128(_mm_or_si128(control, quote), backslash);
+        // Bytes >= 0x80 have their top bit set, which movemask on x reports directly.
+        const unsigned mask = static_cast<unsigned>(_mm_movemask_epi8(special) | _mm_movemask_epi8(x));
+        if (mask) return raw + __builtin_ctz(mask);
+        raw += 16;
+    }
+#endif
     while (end - raw >= 8) {
         uint64_t block;
         std::memcpy(&block, raw, sizeof(block));
