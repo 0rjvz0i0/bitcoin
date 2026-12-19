@@ -181,7 +181,7 @@ private:
     void grow(size_t n)
     {
         const size_t used = cur - begin;
-        const size_t new_size = std::max<size_t>((end - begin) * 2, used + n);
+        const size_t new_size = std::max<size_t>((end - begin) * 4, used + n);
         std::unique_ptr<char[]> bigger{new char[new_size]};
         std::memcpy(bigger.get(), begin, used);
         heap = std::move(bigger);

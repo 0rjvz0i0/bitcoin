@@ -102,6 +102,24 @@ constexpr std::array<uint128, 33> MakePow5()
 }
 constexpr std::array<uint128, 33> POW5 = MakePow5();
 
+constexpr std::array<char, 200> MakeDigitPairs()
+{
+    std::array<char, 200> table{};
+    for (int i = 0; i < 100; ++i) {
+        table[2 * i] = static_cast<char>('0' + i / 10);
+        table[2 * i + 1] = static_cast<char>('0' + i % 10);
+    }
+    return table;
+}
+constexpr std::array<char, 200> DIGIT_PAIRS = MakeDigitPairs();
+
+// Writes v < 10000 as four decimal digits.
+inline void PutDigits4(char* out, uint32_t v)
+{
+    std::memcpy(out, &DIGIT_PAIRS[2 * (v / 100)], 2);
+    std::memcpy(out + 2, &DIGIT_PAIRS[2 * (v % 100)], 2);
+}
+
 // Writes val like std::to_chars(..., std::chars_format::general, 16) does, using
 // exact integer arithmetic, and returns the end of the output. Returns nullptr
 // without writing a result for zero, subnormal and non-finite values and for
@@ -158,22 +176,28 @@ char* FormatFloat16(char* out, double val)
     }
     if (exp10 > 15) return nullptr;
 
-    char digits[16];
-    uint64_t rest = static_cast<uint64_t>(n);
-    for (int i = 15; i >= 0; --i) {
-        digits[i] = static_cast<char>('0' + rest % 10);
-        rest /= 10;
-    }
+    // The 16 digits of n; the upper half is only there so that fixed-size
+    // copies below stay inside the array.
+    char digits[32] = {};
+    const uint64_t rest = static_cast<uint64_t>(n);
+    const uint32_t high = static_cast<uint32_t>(rest / 100000000);
+    const uint32_t low = static_cast<uint32_t>(rest % 100000000);
+    PutDigits4(digits, high / 10000);
+    PutDigits4(digits + 4, high % 10000);
+    PutDigits4(digits + 8, low / 10000);
+    PutDigits4(digits + 12, low % 10000);
     int count = 16;
     while (count > 1 && digits[count - 1] == '0') --count;
 
+    // Digits are copied 16 bytes at a time; the bytes past the end of the
+    // output are overwritten later or ignored.
     char* p = out;
     if (bits >> 63) *p++ = '-';
     if (exp10 < -4) {
         *p++ = digits[0];
         if (count > 1) {
             *p++ = '.';
-            std::memcpy(p, digits + 1, count - 1);
+            std::memcpy(p, digits + 1, 16);
             p += count - 1;
         }
         *p++ = 'e';
@@ -183,24 +207,20 @@ char* FormatFloat16(char* out, double val)
     } else if (exp10 >= 0) {
         const int int_digits = exp10 + 1;
         if (count <= int_digits) {
-            std::memcpy(p, digits, count);
-            p += count;
-            std::memset(p, '0', int_digits - count);
-            p += int_digits - count;
-        } else {
-            std::memcpy(p, digits, int_digits);
+            // Digits past count are zeros.
+            std::memcpy(p, digits, 16);
             p += int_digits;
-            *p++ = '.';
-            std::memcpy(p, digits + int_digits, count - int_digits);
-            p += count - int_digits;
+        } else {
+            std::memcpy(p, digits, 16);
+            std::memcpy(p + int_digits + 1, digits + int_digits, 16);
+            p[int_digits] = '.';
+            p += count + 1;
         }
     } else {
-        *p++ = '0';
-        *p++ = '.';
-        std::memset(p, '0', -exp10 - 1);
-        p += -exp10 - 1;
-        std::memcpy(p, digits, count);
-        p += count;
+        const int zeros = -exp10 - 1;
+        std::memcpy(p, "0.000", 5);
+        std::memcpy(p + 2 + zeros, digits, 16);
+        p += 2 + zeros + count;
     }
     return p;
 }
