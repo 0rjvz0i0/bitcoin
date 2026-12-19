@@ -11,6 +11,10 @@
 #include <string>
 #include <vector>
 
+#ifdef __SSE2__
+#include <emmintrin.h>
+#endif
+
 // Returns true if any of the 8 bytes in x needs escaping (a control character,
 // '"', '\\' or 0x7f).
 static inline bool has_escape(uint64_t x)
@@ -22,6 +26,20 @@ static inline bool has_escape(uint64_t x)
     return (control | has_zero(x ^ (ones * '"')) | has_zero(x ^ (ones * '\\')) | has_zero(x ^ (ones * 0x7f))) != 0;
 }
 
+#ifdef __SSE2__
+// Returns true if any of the 16 bytes at p needs escaping (same set as above).
+static inline bool has_escape16(const char* p)
+{
+    const __m128i x = _mm_loadu_si128(reinterpret_cast<const __m128i*>(p));
+    const __m128i control = _mm_cmpeq_epi8(_mm_min_epu8(x, _mm_set1_epi8(0x1f)), x);
+    const __m128i quote = _mm_cmpeq_epi8(x, _mm_set1_epi8('"'));
+    const __m128i backslash = _mm_cmpeq_epi8(x, _mm_set1_epi8('\\'));
+    const __m128i del = _mm_cmpeq_epi8(x, _mm_set1_epi8(0x7f));
+    const __m128i any = _mm_or_si128(_mm_or_si128(control, quote), _mm_or_si128(backslash, del));
+    return _mm_movemask_epi8(any) != 0;
+}
+#endif
+
 // Appends the quoted and escaped form of inS to outS.
 static void append_json_string(const std::string& inS, std::string& outS)
 {
@@ -32,6 +50,13 @@ static void append_json_string(const std::string& inS, std::string& outS)
     size_t run_start = 0;
     size_t i = 0;
     while (i < size) {
+#ifdef __SSE2__
+        // Skip blocks of 16 bytes that need no escaping.
+        if (size - i >= 16 && !has_escape16(data + i)) {
+            i += 16;
+            continue;
+        }
+#endif
         // Skip blocks of 8 bytes that need no escaping.
         if (size - i >= 8) {
             uint64_t block;
