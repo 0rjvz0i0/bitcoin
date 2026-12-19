@@ -452,6 +452,25 @@ bool UniValue::read_impl(std::string_view str_in)
     do {
         last_tok = tok;
 
+        // The comma after a value and the colon after an object key are by far
+        // the most common tokens that need no further processing: handle them
+        // here, with the same effect as going through the token switch below.
+        if (expectMask == EXP_NOT_VALUE || expectMask == EXP_COLON) {
+            while (raw < end && json_isspace(*raw))
+                raw++;
+            if (raw < end) {
+                if (*raw == ',' && expectMask == EXP_NOT_VALUE) {
+                    raw++;
+                    expectMask = stack.back()->typ == VOBJ ? EXP_OBJ_NAME : EXP_ARR_VALUE;
+                    last_tok = JTOK_COMMA;
+                } else if (*raw == ':' && expectMask == EXP_COLON) {
+                    raw++;
+                    expectMask = EXP_VALUE;
+                    last_tok = JTOK_COLON;
+                }
+            }
+        }
+
         tok = nextToken(tokenVal, view, raw, end);
         if (tok == JTOK_NONE || tok == JTOK_ERR)
             return false;
