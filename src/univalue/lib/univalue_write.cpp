@@ -82,18 +82,71 @@ static bool needs_escape(const char* p, size_t n)
     return false;
 }
 
-// Appends the quoted and escaped form of inS to outS.
-static void append_json_string(const std::string& inS, std::string& outS)
-{
-    outS += '"';
+// Output buffer of write(): the result string is kept resized to the room
+// available, bytes are stored through a cursor, and finish() trims it to the
+// bytes written.
+struct UniValueOutput {
+    explicit UniValueOutput(std::string& s) : str(s)
+    {
+        str.resize(1024);
+        cur = str.data();
+        end = cur + str.size();
+    }
 
+    // Makes room for n more bytes and returns the write position.
+    char* reserve(size_t n)
+    {
+        if (static_cast<size_t>(end - cur) < n) grow(n);
+        return cur;
+    }
+    void put(char c)
+    {
+        *reserve(1) = c;
+        ++cur;
+    }
+    void put(const char* data, size_t n)
+    {
+        std::memcpy(reserve(n), data, n);
+        cur += n;
+    }
+    void put(const char* data) { put(data, std::strlen(data)); }
+    void fill(size_t n, char c)
+    {
+        std::memset(reserve(n), c, n);
+        cur += n;
+    }
+    void finish() { str.resize(cur - str.data()); }
+
+    char* cur;
+
+private:
+    void grow(size_t n)
+    {
+        const size_t used = cur - str.data();
+        str.resize(std::max(str.size() * 2, used + n));
+        cur = str.data() + used;
+        end = str.data() + str.size();
+    }
+
+    std::string& str;
+    char* end;
+};
+
+// Appends the quoted and escaped form of inS to out.
+static void append_json_string(const std::string& inS, UniValueOutput& out)
+{
     const size_t size = inS.size();
     const char* const data = inS.data();
     if (!needs_escape(data, size)) {
-        outS.append(data, size);
-        outS += '"';
+        char* p = out.reserve(size + 2);
+        *p++ = '"';
+        std::memcpy(p, data, size);
+        p += size;
+        *p++ = '"';
+        out.cur = p;
         return;
     }
+    out.put('"');
     size_t run_start = 0;
     size_t i = 0;
     while (i < size) {
@@ -117,38 +170,39 @@ static void append_json_string(const std::string& inS, std::string& outS)
         for (; i < block_end; i++) {
             const char *escStr = escapes[static_cast<unsigned char>(data[i])];
             if (escStr) {
-                outS.append(data + run_start, i - run_start);
-                outS += escStr;
+                out.put(data + run_start, i - run_start);
+                out.put(escStr);
                 run_start = i + 1;
             }
         }
     }
-    outS.append(data + run_start, size - run_start);
+    out.put(data + run_start, size - run_start);
 
-    outS += '"';
+    out.put('"');
 }
 
 std::string UniValue::write(unsigned int prettyIndent,
                             unsigned int indentLevel) const
 {
     std::string s;
-    s.reserve(1024);
+    UniValueOutput out(s);
 
     unsigned int modIndent = indentLevel;
     if (modIndent == 0)
         modIndent = 1;
 
-    writeValue(prettyIndent, modIndent, s);
+    writeValue(prettyIndent, modIndent, out);
 
+    out.finish();
     return s;
 }
 
 // NOLINTNEXTLINE(misc-no-recursion)
-void UniValue::writeValue(unsigned int prettyIndent, unsigned int indentLevel, std::string& s) const
+void UniValue::writeValue(unsigned int prettyIndent, unsigned int indentLevel, UniValueOutput& s) const
 {
     switch (typ) {
     case VNULL:
-        s += "null";
+        s.put("null", 4);
         break;
     case VOBJ:
         writeObject(prettyIndent, indentLevel, s);
@@ -160,64 +214,67 @@ void UniValue::writeValue(unsigned int prettyIndent, unsigned int indentLevel, s
         append_json_string(val, s);
         break;
     case VNUM:
-        s += val;
+        s.put(val.data(), val.size());
         break;
     case VBOOL:
-        s += (val == "1" ? "true" : "false");
+        if (val == "1")
+            s.put("true", 4);
+        else
+            s.put("false", 5);
         break;
     }
 }
 
-static void indentStr(unsigned int prettyIndent, unsigned int indentLevel, std::string& s)
+static void indentStr(unsigned int prettyIndent, unsigned int indentLevel, UniValueOutput& s)
 {
-    s.append(prettyIndent * indentLevel, ' ');
+    s.fill(prettyIndent * indentLevel, ' ');
 }
 
 // NOLINTNEXTLINE(misc-no-recursion)
-void UniValue::writeArray(unsigned int prettyIndent, unsigned int indentLevel, std::string& s) const
+void UniValue::writeArray(unsigned int prettyIndent, unsigned int indentLevel, UniValueOutput& s) const
 {
-    s += '[';
+    s.put('[');
     if (prettyIndent)
-        s += '\n';
+        s.put('\n');
 
     for (unsigned int i = 0; i < values.size(); i++) {
         if (prettyIndent)
             indentStr(prettyIndent, indentLevel, s);
         values[i].writeValue(prettyIndent, indentLevel + 1, s);
         if (i != (values.size() - 1)) {
-            s += ',';
+            s.put(',');
         }
         if (prettyIndent)
-            s += '\n';
+            s.put('\n');
     }
 
     if (prettyIndent)
         indentStr(prettyIndent, indentLevel - 1, s);
-    s += ']';
+    s.put(']');
 }
 
 // NOLINTNEXTLINE(misc-no-recursion)
-void UniValue::writeObject(unsigned int prettyIndent, unsigned int indentLevel, std::string& s) const
+void UniValue::writeObject(unsigned int prettyIndent, unsigned int indentLevel, UniValueOutput& s) const
 {
-    s += '{';
+    s.put('{');
     if (prettyIndent)
-        s += '\n';
+        s.put('\n');
 
     for (unsigned int i = 0; i < keys.size(); i++) {
         if (prettyIndent)
             indentStr(prettyIndent, indentLevel, s);
         append_json_string(keys[i], s);
-        s += ':';
+        s.put(':');
         if (prettyIndent)
-            s += ' ';
+            s.put(' ');
         values.at(i).writeValue(prettyIndent, indentLevel + 1, s);
         if (i != (values.size() - 1))
-            s += ',';
+            s.put(',');
         if (prettyIndent)
-            s += '\n';
+            s.put('\n');
     }
 
     if (prettyIndent)
         indentStr(prettyIndent, indentLevel - 1, s);
-    s += '}';
+    s.put('}');
 }

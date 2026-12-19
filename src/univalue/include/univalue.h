@@ -18,6 +18,8 @@
 #include <utility>
 #include <vector>
 
+struct UniValueOutput;
+
 // NOLINTNEXTLINE(misc-no-recursion)
 class UniValue {
 public:
@@ -110,9 +112,9 @@ private:
 
     void checkType(const VType& expected) const;
     bool findKey(const std::string& key, size_t& retIdx) const;
-    void writeValue(unsigned int prettyIndent, unsigned int indentLevel, std::string& s) const;
-    void writeArray(unsigned int prettyIndent, unsigned int indentLevel, std::string& s) const;
-    void writeObject(unsigned int prettyIndent, unsigned int indentLevel, std::string& s) const;
+    void writeValue(unsigned int prettyIndent, unsigned int indentLevel, UniValueOutput& s) const;
+    void writeArray(unsigned int prettyIndent, unsigned int indentLevel, UniValueOutput& s) const;
+    void writeObject(unsigned int prettyIndent, unsigned int indentLevel, UniValueOutput& s) const;
     /// Internal parser: May leave this value in an invalid state on failure.
     [[nodiscard]] bool read_impl(std::string_view str_in);
 
