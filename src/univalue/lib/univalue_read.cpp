@@ -99,7 +99,7 @@ static inline const char* skipPlain(const char* raw, const char* end)
 }
 
 // Scans the number that starts at raw and, on success, advances raw past it.
-static enum jtokentype scanNumber(std::string& tokenVal, const char*& raw, const char* end)
+static enum jtokentype scanNumber(const char*& raw, const char* end)
 {
     // part 1: int
     const char *first = raw;
@@ -141,7 +141,6 @@ static enum jtokentype scanNumber(std::string& tokenVal, const char*& raw, const
             raw++;
     }
 
-    tokenVal.assign(first, raw);
     return JTOK_NUMBER;
 }
 
@@ -297,9 +296,12 @@ enum jtokentype getJsonToken(std::string& tokenVal, unsigned int& consumed,
     case '7':
     case '8':
     case '9': {
-        const enum jtokentype tok = scanNumber(tokenVal, raw, end);
-        if (tok == JTOK_NUMBER)
+        const char* const first = raw;
+        const enum jtokentype tok = scanNumber(raw, end);
+        if (tok == JTOK_NUMBER) {
+            tokenVal.assign(first, raw);
             consumed = (raw - rawStart);
+        }
         return tok;
         }
 
@@ -318,8 +320,13 @@ enum jtokentype getJsonToken(std::string& tokenVal, unsigned int& consumed,
 // Reads the next token at raw and advances raw past it on success. Structural
 // tokens, strings and numbers, which make up most of a document, are scanned
 // directly; anything else is handed to getJsonToken.
-static inline enum jtokentype nextToken(std::string& tokenVal, const char*& raw, const char* end)
+//
+// The text of a plain string or of a number is returned in view, pointing into
+// the input. Otherwise view.data() is null and a string token's value is in
+// tokenVal.
+static inline enum jtokentype nextToken(std::string& tokenVal, std::string_view& view, const char*& raw, const char* end)
 {
+    view = std::string_view{};
     const char* p = raw;
     while (p < end && json_isspace(*p))
         p++;
@@ -334,6 +341,13 @@ static inline enum jtokentype nextToken(std::string& tokenVal, const char*& raw,
         case ':': structural = JTOK_COLON; break;
         case ',': structural = JTOK_COMMA; break;
         case '"': {
+            const char* const start = p + 1;
+            const char* const stop = skipPlain(start, end);
+            if (stop < end && *stop == '"') {
+                view = std::string_view{start, static_cast<size_t>(stop - start)};
+                raw = stop + 1;
+                return JTOK_STRING;
+            }
             const enum jtokentype tok = scanString(tokenVal, p, end);
             if (tok == JTOK_STRING) raw = p;
             return tok;
@@ -349,8 +363,12 @@ static inline enum jtokentype nextToken(std::string& tokenVal, const char*& raw,
         case '7':
         case '8':
         case '9': {
-            const enum jtokentype tok = scanNumber(tokenVal, p, end);
-            if (tok == JTOK_NUMBER) raw = p;
+            const char* const first = p;
+            const enum jtokentype tok = scanNumber(p, end);
+            if (tok == JTOK_NUMBER) {
+                view = std::string_view{first, static_cast<size_t>(p - first)};
+                raw = p;
+            }
             return tok;
             }
         case 'n':
@@ -425,6 +443,7 @@ bool UniValue::read_impl(std::string_view str_in)
     std::vector<UniValue*> stack;
 
     std::string tokenVal;
+    std::string_view view;
     unsigned int consumed;
     enum jtokentype tok = JTOK_NONE;
     enum jtokentype last_tok = JTOK_NONE;
@@ -433,7 +452,7 @@ bool UniValue::read_impl(std::string_view str_in)
     do {
         last_tok = tok;
 
-        tok = nextToken(tokenVal, raw, end);
+        tok = nextToken(tokenVal, view, raw, end);
         if (tok == JTOK_NONE || tok == JTOK_ERR)
             return false;
 
@@ -574,13 +593,13 @@ bool UniValue::read_impl(std::string_view str_in)
 
         case JTOK_NUMBER: {
             if (!stack.size()) {
-                *this = UniValue(VNUM, std::move(tokenVal));
+                *this = UniValue(VNUM, std::string{view});
                 break;
             }
 
             UniValue *top = stack.back();
             reserveFirst(top->values);
-            top->values.emplace_back(VNUM, std::move(tokenVal));
+            top->values.emplace_back(VNUM, view.data(), view.size());
 
             setExpect(NOT_VALUE);
             break;
@@ -590,17 +609,23 @@ bool UniValue::read_impl(std::string_view str_in)
             if (expect(OBJ_NAME)) {
                 UniValue *top = stack.back();
                 reserveFirst(top->keys);
-                top->keys.push_back(std::move(tokenVal));
+                if (view.data())
+                    top->keys.emplace_back(view.data(), view.size());
+                else
+                    top->keys.push_back(std::move(tokenVal));
                 clearExpect(OBJ_NAME);
                 setExpect(COLON);
             } else {
                 if (!stack.size()) {
-                    *this = UniValue(VSTR, std::move(tokenVal));
+                    *this = UniValue(VSTR, view.data() ? std::string{view} : std::move(tokenVal));
                     break;
                 }
                 UniValue *top = stack.back();
                 reserveFirst(top->values);
-                top->values.emplace_back(VSTR, std::move(tokenVal));
+                if (view.data())
+                    top->values.emplace_back(VSTR, view.data(), view.size());
+                else
+                    top->values.emplace_back(VSTR, std::move(tokenVal));
             }
 
             setExpect(NOT_VALUE);
