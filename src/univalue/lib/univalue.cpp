@@ -5,8 +5,10 @@
 
 #include <univalue.h>
 
+#include <array>
 #include <charconv>
 #include <cmath>
+#include <cstdint>
 #include <cstring>
 #include <iomanip>
 #include <map>
@@ -77,11 +79,137 @@ void UniValue::setInt(int64_t val_)
     val.assign(buf, res.ptr);
 }
 
+#ifdef __SIZEOF_INT128__
+namespace {
+__extension__ typedef unsigned __int128 uint128;
+
+constexpr std::array<uint128, 33> MakePow5()
+{
+    std::array<uint128, 33> table{};
+    table[0] = 1;
+    for (size_t i = 1; i < table.size(); ++i) table[i] = table[i - 1] * 5;
+    return table;
+}
+constexpr std::array<uint128, 33> POW5 = MakePow5();
+
+// Writes val like std::to_chars(..., std::chars_format::general, 16) does, using
+// exact integer arithmetic, and returns the end of the output. Returns nullptr
+// without writing a result for zero, subnormal and non-finite values and for
+// magnitudes outside of roughly [1e-17, 1e16).
+char* FormatFloat16(char* out, double val)
+{
+    constexpr uint128 TEN15 = 1000000000000000ULL;
+    constexpr uint128 TEN16 = 10000000000000000ULL;
+
+    uint64_t bits;
+    std::memcpy(&bits, &val, sizeof(bits));
+    const int biased = static_cast<int>((bits >> 52) & 0x7ff);
+    if (biased == 0 || biased == 0x7ff) return nullptr;
+    const uint64_t mant = (bits & ((uint64_t{1} << 52) - 1)) | (uint64_t{1} << 52);
+    const int exp2 = biased - 1075; // |val| = mant * 2^exp2
+
+    // Find exp10 such that n = |val| * 10^(15 - exp10) rounded to an integer has 16 digits.
+    int exp10 = ((exp2 + 52) * 78913) >> 18; // floor(log10(|val|)), or one less
+    uint128 n = 0;
+    for (int attempt = 0;; ++attempt) {
+        if (attempt == 3) return nullptr;
+        const int scale = 15 - exp10;
+        if (scale < 0 || scale > 32) return nullptr;
+        // n = mant * 5^scale * 2^(exp2 + scale)
+        const uint128 prod = uint128{mant} * POW5[scale];
+        const int shift = -(exp2 + scale);
+        uint128 rem = 0;
+        uint128 half = 0;
+        if (shift <= 0) {
+            if (shift < -12) return nullptr;
+            n = prod << -shift;
+        } else if (shift < 128) {
+            n = prod >> shift;
+            rem = prod & ((uint128{1} << shift) - 1);
+            half = uint128{1} << (shift - 1);
+        } else {
+            return nullptr;
+        }
+        if (n >= TEN16) {
+            ++exp10;
+            continue;
+        }
+        if (n < TEN15) {
+            --exp10;
+            continue;
+        }
+        // Round half to even.
+        if (half != 0 && (rem > half || (rem == half && (n & 1)))) ++n;
+        break;
+    }
+    if (n == TEN16) {
+        n = TEN15;
+        ++exp10;
+    }
+    if (exp10 > 15) return nullptr;
+
+    char digits[16];
+    uint64_t rest = static_cast<uint64_t>(n);
+    for (int i = 15; i >= 0; --i) {
+        digits[i] = static_cast<char>('0' + rest % 10);
+        rest /= 10;
+    }
+    int count = 16;
+    while (count > 1 && digits[count - 1] == '0') --count;
+
+    char* p = out;
+    if (bits >> 63) *p++ = '-';
+    if (exp10 < -4) {
+        *p++ = digits[0];
+        if (count > 1) {
+            *p++ = '.';
+            std::memcpy(p, digits + 1, count - 1);
+            p += count - 1;
+        }
+        *p++ = 'e';
+        *p++ = '-';
+        *p++ = static_cast<char>('0' + (-exp10) / 10);
+        *p++ = static_cast<char>('0' + (-exp10) % 10);
+    } else if (exp10 >= 0) {
+        const int int_digits = exp10 + 1;
+        if (count <= int_digits) {
+            std::memcpy(p, digits, count);
+            p += count;
+            std::memset(p, '0', int_digits - count);
+            p += int_digits - count;
+        } else {
+            std::memcpy(p, digits, int_digits);
+            p += int_digits;
+            *p++ = '.';
+            std::memcpy(p, digits + int_digits, count - int_digits);
+            p += count - int_digits;
+        }
+    } else {
+        *p++ = '0';
+        *p++ = '.';
+        std::memset(p, '0', -exp10 - 1);
+        p += -exp10 - 1;
+        std::memcpy(p, digits, count);
+        p += count;
+    }
+    return p;
+}
+} // namespace
+#endif // __SIZEOF_INT128__
+
 void UniValue::setFloat(double val_)
 {
     if (std::isfinite(val_)) {
         // Same as streaming with setprecision(16); finite output is always a valid JSON number.
         char buf[64];
+#ifdef __SIZEOF_INT128__
+        if (char* const fast_end = FormatFloat16(buf, val_)) {
+            clear();
+            typ = VNUM;
+            val.assign(buf, fast_end);
+            return;
+        }
+#endif
         const auto res = std::to_chars(buf, buf + sizeof(buf), val_, std::chars_format::general, 16);
         clear();
         typ = VNUM;
