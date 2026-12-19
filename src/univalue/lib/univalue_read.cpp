@@ -299,6 +299,40 @@ enum jtokentype getJsonToken(std::string& tokenVal, unsigned int& consumed,
     }
 }
 
+// Reads the next token at raw and advances raw past it on success. Structural
+// tokens, which make up most of a document, are recognised inline; anything
+// else is handed to getJsonToken.
+static inline enum jtokentype nextToken(std::string& tokenVal, const char*& raw, const char* end)
+{
+    const char* p = raw;
+    while (p < end && json_isspace(*p))
+        p++;
+
+    if (p < end) {
+        enum jtokentype structural = JTOK_NONE;
+        switch (*p) {
+        case '{': structural = JTOK_OBJ_OPEN; break;
+        case '}': structural = JTOK_OBJ_CLOSE; break;
+        case '[': structural = JTOK_ARR_OPEN; break;
+        case ']': structural = JTOK_ARR_CLOSE; break;
+        case ':': structural = JTOK_COLON; break;
+        case ',': structural = JTOK_COMMA; break;
+        default: break;
+        }
+        if (structural != JTOK_NONE) {
+            tokenVal.clear();
+            raw = p + 1;
+            return structural;
+        }
+    }
+
+    unsigned int consumed;
+    const enum jtokentype tok = getJsonToken(tokenVal, consumed, p, end);
+    if (tok != JTOK_NONE && tok != JTOK_ERR)
+        raw = p + consumed;
+    return tok;
+}
+
 // Containers are usually filled with several elements: start with a small
 // capacity instead of reallocating at sizes 1, 2, 4 and 8.
 template <typename T>
@@ -346,10 +380,9 @@ bool UniValue::read_impl(std::string_view str_in)
     do {
         last_tok = tok;
 
-        tok = getJsonToken(tokenVal, consumed, raw, end);
+        tok = nextToken(tokenVal, raw, end);
         if (tok == JTOK_NONE || tok == JTOK_ERR)
             return false;
-        raw += consumed;
 
         bool isValueOpen = jsonTokenIsValue(tok) ||
             tok == JTOK_OBJ_OPEN || tok == JTOK_ARR_OPEN;
