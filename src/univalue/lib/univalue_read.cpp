@@ -282,11 +282,11 @@ enum jtokentype getJsonToken(std::string& tokenVal, unsigned int& consumed,
 }
 
 // Containers are usually filled with several elements: start with a small
-// capacity instead of reallocating at sizes 1, 2 and 4.
+// capacity instead of reallocating at sizes 1, 2, 4 and 8.
 template <typename T>
 static inline void reserveFirst(std::vector<T>& vec)
 {
-    if (vec.capacity() == 0) vec.reserve(4);
+    if (vec.capacity() == 0) vec.reserve(8);
 }
 
 enum expect_bits : unsigned {
