@@ -28,15 +28,19 @@ static inline bool has_escape(uint64_t x)
 
 #ifdef __SSE2__
 // Returns true if any of the 16 bytes at p needs escaping (same set as above).
-static inline bool has_escape16(const char* p)
+static inline bool has_escape_vec(const __m128i x)
 {
-    const __m128i x = _mm_loadu_si128(reinterpret_cast<const __m128i*>(p));
     const __m128i control = _mm_cmpeq_epi8(_mm_min_epu8(x, _mm_set1_epi8(0x1f)), x);
     const __m128i quote = _mm_cmpeq_epi8(x, _mm_set1_epi8('"'));
     const __m128i backslash = _mm_cmpeq_epi8(x, _mm_set1_epi8('\\'));
     const __m128i del = _mm_cmpeq_epi8(x, _mm_set1_epi8(0x7f));
     const __m128i any = _mm_or_si128(_mm_or_si128(control, quote), _mm_or_si128(backslash, del));
     return _mm_movemask_epi8(any) != 0;
+}
+
+static inline bool has_escape16(const char* p)
+{
+    return has_escape_vec(_mm_loadu_si128(reinterpret_cast<const __m128i*>(p)));
 }
 #endif
 
@@ -54,6 +58,32 @@ static inline uint32_t load32(const char* p)
     return x;
 }
 
+// Copies n bytes. Short copies use two overlapping loads and stores instead of
+// a call to memcpy.
+static inline void copy_bytes(char* dst, const char* src, size_t n)
+{
+    if (n > 16) {
+        std::memcpy(dst, src, n);
+    } else if (n >= 8) {
+        const uint64_t head = load64(src);
+        const uint64_t tail = load64(src + n - 8);
+        std::memcpy(dst, &head, sizeof(head));
+        std::memcpy(dst + n - 8, &tail, sizeof(tail));
+    } else if (n >= 4) {
+        const uint32_t head = load32(src);
+        const uint32_t tail = load32(src + n - 4);
+        std::memcpy(dst, &head, sizeof(head));
+        std::memcpy(dst + n - 4, &tail, sizeof(tail));
+    } else if (n > 0) {
+        const char first = src[0];
+        const char middle = src[n >> 1];
+        const char last = src[n - 1];
+        dst[0] = first;
+        dst[n >> 1] = middle;
+        dst[n - 1] = last;
+    }
+}
+
 // Returns true if any of the n bytes at p needs escaping. The last block of a
 // string overlaps the previous one instead of being scanned byte by byte.
 static bool needs_escape(const char* p, size_t n)
@@ -65,6 +95,12 @@ static bool needs_escape(const char* p, size_t n)
             if (has_escape16(p + i)) return true;
         }
         return has_escape16(p + n - 16);
+    }
+    if (n >= 8) {
+        return has_escape_vec(_mm_set_epi64x(static_cast<long long>(load64(p + n - 8)), static_cast<long long>(load64(p))));
+    }
+    if (n >= 4) {
+        return has_escape_vec(_mm_set1_epi64x(static_cast<long long>(load32(p) | uint64_t{load32(p + n - 4)} << 32)));
     }
 #endif
     if (n >= 8) {
@@ -106,7 +142,7 @@ struct UniValueOutput {
     }
     void put(const char* data, size_t n)
     {
-        std::memcpy(reserve(n), data, n);
+        copy_bytes(reserve(n), data, n);
         cur += n;
     }
     void put(const char* data) { put(data, std::strlen(data)); }
@@ -140,7 +176,7 @@ static void append_json_string(const std::string& inS, UniValueOutput& out)
     if (!needs_escape(data, size)) {
         char* p = out.reserve(size + 2);
         *p++ = '"';
-        std::memcpy(p, data, size);
+        copy_bytes(p, data, size);
         p += size;
         *p++ = '"';
         out.cur = p;
@@ -217,7 +253,7 @@ void UniValue::writeValue(unsigned int prettyIndent, unsigned int indentLevel, U
         s.put(val.data(), val.size());
         break;
     case VBOOL:
-        if (val == "1")
+        if (val.size() == 1 && val[0] == '1')
             s.put("true", 4);
         else
             s.put("false", 5);
@@ -241,11 +277,15 @@ void UniValue::writeArray(unsigned int prettyIndent, unsigned int indentLevel, U
         if (prettyIndent)
             indentStr(prettyIndent, indentLevel, s);
         values[i].writeValue(prettyIndent, indentLevel + 1, s);
-        if (i != (values.size() - 1)) {
+        const bool more = i != (values.size() - 1);
+        if (prettyIndent) {
+            if (more)
+                s.put(",\n", 2);
+            else
+                s.put('\n');
+        } else if (more) {
             s.put(',');
         }
-        if (prettyIndent)
-            s.put('\n');
     }
 
     if (prettyIndent)
@@ -264,14 +304,20 @@ void UniValue::writeObject(unsigned int prettyIndent, unsigned int indentLevel, 
         if (prettyIndent)
             indentStr(prettyIndent, indentLevel, s);
         append_json_string(keys[i], s);
-        s.put(':');
         if (prettyIndent)
-            s.put(' ');
-        values.at(i).writeValue(prettyIndent, indentLevel + 1, s);
-        if (i != (values.size() - 1))
+            s.put(": ", 2);
+        else
+            s.put(':');
+        values[i].writeValue(prettyIndent, indentLevel + 1, s);
+        const bool more = i != (values.size() - 1);
+        if (prettyIndent) {
+            if (more)
+                s.put(",\n", 2);
+            else
+                s.put('\n');
+        } else if (more) {
             s.put(',');
-        if (prettyIndent)
-            s.put('\n');
+        }
     }
 
     if (prettyIndent)
