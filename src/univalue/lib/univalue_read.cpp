@@ -76,12 +76,12 @@ static inline const char* skipPlain(const char* raw, const char* end)
     // 16 bytes at a time; the movemask locates the first byte that is not plain.
     while (end - raw >= 16) {
         const __m128i x = _mm_loadu_si128(reinterpret_cast<const __m128i*>(raw));
-        const __m128i control = _mm_cmpeq_epi8(_mm_min_epu8(x, _mm_set1_epi8(0x1f)), x);
+        // As signed bytes, control characters and bytes >= 0x80 are all below 0x20.
+        const __m128i control = _mm_cmplt_epi8(x, _mm_set1_epi8(0x20));
         const __m128i quote = _mm_cmpeq_epi8(x, _mm_set1_epi8('"'));
         const __m128i backslash = _mm_cmpeq_epi8(x, _mm_set1_epi8('\\'));
         const __m128i special = _mm_or_si128(_mm_or_si128(control, quote), backslash);
-        // Bytes >= 0x80 have their top bit set, which movemask on x reports directly.
-        const unsigned mask = static_cast<unsigned>(_mm_movemask_epi8(special) | _mm_movemask_epi8(x));
+        const unsigned mask = static_cast<unsigned>(_mm_movemask_epi8(special));
         if (mask) return raw + __builtin_ctz(mask);
         raw += 16;
     }
@@ -96,6 +96,27 @@ static inline const char* skipPlain(const char* raw, const char* end)
            (unsigned char)*raw < 0x80 && *raw != '"' && *raw != '\\')
         raw++;
     return raw;
+}
+
+// Returns a pointer to the first byte in [p, end) that is not a decimal digit,
+// or end if there is none.
+static inline const char* skipDigits(const char* p, const char* end)
+{
+#ifdef __SSE2__
+    // 16 bytes at a time. Subtracting '0' - 0x80 maps the digits to the 10
+    // smallest signed byte values, so one signed comparison selects them.
+    while (end - p >= 16) {
+        const __m128i x = _mm_loadu_si128(reinterpret_cast<const __m128i*>(p));
+        const __m128i shifted = _mm_sub_epi8(x, _mm_set1_epi8('0' - 0x80));
+        const __m128i nondigits = _mm_cmpgt_epi8(shifted, _mm_set1_epi8(-0x80 + 9));
+        const unsigned nondigit = static_cast<unsigned>(_mm_movemask_epi8(nondigits));
+        if (nondigit) return p + __builtin_ctz(nondigit);
+        p += 16;
+    }
+#endif
+    while (p < end && json_isdigit(*p))
+        p++;
+    return p;
 }
 
 // Scans the number that starts at raw and, on success, advances raw past it.
@@ -115,8 +136,10 @@ static enum jtokentype scanNumber(const char*& raw, const char* end)
     if ((*first == '-') && (raw < end) && (!json_isdigit(*raw)))
         return JTOK_ERR;
 
-    while (raw < end && json_isdigit(*raw))   // skip digits
-        raw++;
+    // Many numbers have a single digit before the point: look at the next byte
+    // before scanning a block.
+    if (raw < end && json_isdigit(*raw))      // skip digits
+        raw = skipDigits(raw + 1, end);
 
     // part 2: frac
     if (raw < end && *raw == '.') {
@@ -124,8 +147,7 @@ static enum jtokentype scanNumber(const char*& raw, const char* end)
 
         if (raw >= end || !json_isdigit(*raw))
             return JTOK_ERR;
-        while (raw < end && json_isdigit(*raw)) // skip digits
-            raw++;
+        raw = skipDigits(raw + 1, end);       // skip digits
     }
 
     // part 3: exp
@@ -598,7 +620,7 @@ bool UniValue::read_impl(std::string_view str_in)
             reserveFirst(top->values);
             switch (tok) {
             case JTOK_KW_TRUE:
-                top->values.emplace_back(VBOOL, "1");
+                top->values.emplace_back(VBOOL, "1", 1);
                 break;
             case JTOK_KW_FALSE:
                 top->values.emplace_back(VBOOL);

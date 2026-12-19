@@ -30,22 +30,24 @@ static bool ParsePrechecks(const std::string& str)
 
 std::optional<double> ParseDouble(const std::string& str)
 {
-    if (!ParsePrechecks(str))
-        return std::nullopt;
-    if (str.size() >= 2 && str[0] == '0' && str[1] == 'x') // No hexadecimal floats allowed
-        return std::nullopt;
-    // Fast path for plain decimal numbers; anything else (hex, inf, nan,
-    // out of range, trailing garbage) is left to the stream parser below.
+    // Fast path for plain decimal numbers. A result that consumes the whole
+    // string also satisfies the checks below: it is not empty, has no padding,
+    // no embedded NUL and no hexadecimal prefix. Anything else (hex, inf, nan,
+    // out of range, trailing garbage) is left to the stream parser.
     {
         const char* first = str.data();
         const char* last = first + str.size();
-        const char* digit = first + (*first == '-');
+        const char* digit = first + (first != last && *first == '-');
         if (digit != last && *digit >= '0' && *digit <= '9') {
             double fast_result;
             const auto [ptr, ec] = std::from_chars(first, last, fast_result);
             if (ec == std::errc{} && ptr == last) return fast_result;
         }
     }
+    if (!ParsePrechecks(str))
+        return std::nullopt;
+    if (str.size() >= 2 && str[0] == '0' && str[1] == 'x') // No hexadecimal floats allowed
+        return std::nullopt;
     std::istringstream text(str);
     text.imbue(std::locale::classic());
     double result;
