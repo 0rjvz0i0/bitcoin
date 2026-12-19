@@ -182,13 +182,15 @@ void UniValue::getObjMap(std::map<std::string,UniValue>& kv) const
         kv[keys[i]] = values[i];
 }
 
-// Keys in an object frequently share a length, so reject on the first
-// character before falling back to a full comparison.
+// Keys in an object frequently share a length or a prefix, so reject on the
+// first and last characters before falling back to a full comparison.
 static inline bool keyEquals(const std::string& candidate, std::string_view key)
 {
-    if (candidate.size() != key.size()) return false;
-    if (key.empty()) return true;
-    return candidate[0] == key[0] && std::memcmp(candidate.data(), key.data(), key.size()) == 0;
+    const size_t n = key.size();
+    if (candidate.size() != n) return false;
+    if (n == 0) return true;
+    return candidate[0] == key[0] && candidate[n - 1] == key[n - 1] &&
+           std::memcmp(candidate.data(), key.data(), n) == 0;
 }
 
 bool UniValue::findKey(const std::string& key, size_t& retIdx) const
@@ -270,9 +272,11 @@ const char *uvTypeName(UniValue::VType t)
 
 const UniValue& UniValue::find_value(std::string_view key) const
 {
-    for (unsigned int i = 0; i < keys.size(); ++i) {
-        if (keyEquals(keys[i], key)) {
-            return values.at(i);
+    const std::string* const first = keys.data();
+    const std::string* const last = first + keys.size();
+    for (const std::string* k = first; k != last; ++k) {
+        if (keyEquals(*k, key)) {
+            return values.at(k - first);
         }
     }
     return NullUniValue;

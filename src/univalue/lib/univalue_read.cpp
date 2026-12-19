@@ -98,6 +98,134 @@ static inline const char* skipPlain(const char* raw, const char* end)
     return raw;
 }
 
+// Scans the number that starts at raw and, on success, advances raw past it.
+static enum jtokentype scanNumber(std::string& tokenVal, const char*& raw, const char* end)
+{
+    // part 1: int
+    const char *first = raw;
+
+    const char *firstDigit = first;
+    if (!json_isdigit(*firstDigit))
+        firstDigit++;
+    if ((*firstDigit == '0') && json_isdigit(firstDigit[1]))
+        return JTOK_ERR;
+
+    raw++;                                    // skip first char
+
+    if ((*first == '-') && (raw < end) && (!json_isdigit(*raw)))
+        return JTOK_ERR;
+
+    while (raw < end && json_isdigit(*raw))   // skip digits
+        raw++;
+
+    // part 2: frac
+    if (raw < end && *raw == '.') {
+        raw++;                                // skip .
+
+        if (raw >= end || !json_isdigit(*raw))
+            return JTOK_ERR;
+        while (raw < end && json_isdigit(*raw)) // skip digits
+            raw++;
+    }
+
+    // part 3: exp
+    if (raw < end && (*raw == 'e' || *raw == 'E')) {
+        raw++;                                // skip E
+
+        if (raw < end && (*raw == '-' || *raw == '+')) // skip +/-
+            raw++;
+
+        if (raw >= end || !json_isdigit(*raw))
+            return JTOK_ERR;
+        while (raw < end && json_isdigit(*raw)) // skip digits
+            raw++;
+    }
+
+    tokenVal.assign(first, raw);
+    return JTOK_NUMBER;
+}
+
+// Scans the string that starts with the quote at raw and, on success, advances
+// raw past the closing quote.
+static enum jtokentype scanString(std::string& tokenVal, const char*& raw, const char* end)
+{
+    raw++;                                    // skip "
+
+    // Most strings are plain printable ASCII: store those directly.
+    const char *plainStart = raw;
+    raw = skipPlain(raw, end);
+    if (raw < end && *raw == '"') {
+        tokenVal.assign(plainStart, raw);
+        raw++;                                // skip "
+        return JTOK_STRING;
+    }
+
+    std::string valStr(plainStart, raw);
+    JSONUTF8StringFilter writer(valStr);
+
+    while (true) {
+        if (raw >= end || (unsigned char)*raw < 0x20)
+            return JTOK_ERR;
+
+        // Pass through a run of plain printable ASCII in one go
+        const char *run = raw;
+        raw = skipPlain(raw, end);
+        if (raw != run) {
+            writer.push_back_run(run, raw - run);
+            continue;
+        }
+
+        if (*raw == '\\') {
+            raw++;                            // skip backslash
+
+            if (raw >= end)
+                return JTOK_ERR;
+
+            switch (*raw) {
+            case '"':  writer.push_back('\"'); break;
+            case '\\': writer.push_back('\\'); break;
+            case '/':  writer.push_back('/'); break;
+            case 'b':  writer.push_back('\b'); break;
+            case 'f':  writer.push_back('\f'); break;
+            case 'n':  writer.push_back('\n'); break;
+            case 'r':  writer.push_back('\r'); break;
+            case 't':  writer.push_back('\t'); break;
+
+            case 'u': {
+                unsigned int codepoint;
+                if (raw + 1 + 4 >= end ||
+                    hatoui(raw + 1, raw + 1 + 4, codepoint) !=
+                           raw + 1 + 4)
+                    return JTOK_ERR;
+                writer.push_back_u(codepoint);
+                raw += 4;
+                break;
+                }
+            default:
+                return JTOK_ERR;
+
+            }
+
+            raw++;                            // skip esc'd char
+        }
+
+        else if (*raw == '"') {
+            raw++;                            // skip "
+            break;                            // stop scanning
+        }
+
+        else {
+            writer.push_back(static_cast<unsigned char>(*raw));
+            raw++;
+        }
+    }
+
+    if (!writer.finalize())
+        return JTOK_ERR;
+    tokenVal = std::move(valStr);
+    return JTOK_STRING;
+}
+
 enum jtokentype getJsonToken(std::string& tokenVal, unsigned int& consumed,
                             const char *raw, const char *end)
 {
@@ -169,129 +297,17 @@ enum jtokentype getJsonToken(std::string& tokenVal, unsigned int& consumed,
     case '7':
     case '8':
     case '9': {
-        // part 1: int
-        const char *first = raw;
-
-        const char *firstDigit = first;
-        if (!json_isdigit(*firstDigit))
-            firstDigit++;
-        if ((*firstDigit == '0') && json_isdigit(firstDigit[1]))
-            return JTOK_ERR;
-
-        raw++;                                // skip first char
-
-        if ((*first == '-') && (raw < end) && (!json_isdigit(*raw)))
-            return JTOK_ERR;
-
-        while (raw < end && json_isdigit(*raw))    // skip digits
-            raw++;
-
-        // part 2: frac
-        if (raw < end && *raw == '.') {
-            raw++;                            // skip .
-
-            if (raw >= end || !json_isdigit(*raw))
-                return JTOK_ERR;
-            while (raw < end && json_isdigit(*raw)) // skip digits
-                raw++;
-        }
-
-        // part 3: exp
-        if (raw < end && (*raw == 'e' || *raw == 'E')) {
-            raw++;                            // skip E
-
-            if (raw < end && (*raw == '-' || *raw == '+')) // skip +/-
-                raw++;
-
-            if (raw >= end || !json_isdigit(*raw))
-                return JTOK_ERR;
-            while (raw < end && json_isdigit(*raw)) // skip digits
-                raw++;
-        }
-
-        tokenVal.assign(first, raw);
-        consumed = (raw - rawStart);
-        return JTOK_NUMBER;
+        const enum jtokentype tok = scanNumber(tokenVal, raw, end);
+        if (tok == JTOK_NUMBER)
+            consumed = (raw - rawStart);
+        return tok;
         }
 
     case '"': {
-        raw++;                                // skip "
-
-        // Most strings are plain printable ASCII: store those directly.
-        const char *plainStart = raw;
-        raw = skipPlain(raw, end);
-        if (raw < end && *raw == '"') {
-            tokenVal.assign(plainStart, raw);
-            raw++;                            // skip "
+        const enum jtokentype tok = scanString(tokenVal, raw, end);
+        if (tok == JTOK_STRING)
             consumed = (raw - rawStart);
-            return JTOK_STRING;
-        }
-
-        std::string valStr(plainStart, raw);
-        JSONUTF8StringFilter writer(valStr);
-
-        while (true) {
-            if (raw >= end || (unsigned char)*raw < 0x20)
-                return JTOK_ERR;
-
-            // Pass through a run of plain printable ASCII in one go
-            const char *run = raw;
-            raw = skipPlain(raw, end);
-            if (raw != run) {
-                writer.push_back_run(run, raw - run);
-                continue;
-            }
-
-            if (*raw == '\\') {
-                raw++;                        // skip backslash
-
-                if (raw >= end)
-                    return JTOK_ERR;
-
-                switch (*raw) {
-                case '"':  writer.push_back('\"'); break;
-                case '\\': writer.push_back('\\'); break;
-                case '/':  writer.push_back('/'); break;
-                case 'b':  writer.push_back('\b'); break;
-                case 'f':  writer.push_back('\f'); break;
-                case 'n':  writer.push_back('\n'); break;
-                case 'r':  writer.push_back('\r'); break;
-                case 't':  writer.push_back('\t'); break;
-
-                case 'u': {
-                    unsigned int codepoint;
-                    if (raw + 1 + 4 >= end ||
-                        hatoui(raw + 1, raw + 1 + 4, codepoint) !=
-                               raw + 1 + 4)
-                        return JTOK_ERR;
-                    writer.push_back_u(codepoint);
-                    raw += 4;
-                    break;
-                    }
-                default:
-                    return JTOK_ERR;
-
-                }
-
-                raw++;                        // skip esc'd char
-            }
-
-            else if (*raw == '"') {
-                raw++;                        // skip "
-                break;                        // stop scanning
-            }
-
-            else {
-                writer.push_back(static_cast<unsigned char>(*raw));
-                raw++;
-            }
-        }
-
-        if (!writer.finalize())
-            return JTOK_ERR;
-        tokenVal = std::move(valStr);
-        consumed = (raw - rawStart);
-        return JTOK_STRING;
+        return tok;
         }
 
     default:
@@ -300,8 +316,8 @@ enum jtokentype getJsonToken(std::string& tokenVal, unsigned int& consumed,
 }
 
 // Reads the next token at raw and advances raw past it on success. Structural
-// tokens, which make up most of a document, are recognised inline; anything
-// else is handed to getJsonToken.
+// tokens, strings and numbers, which make up most of a document, are scanned
+// directly; anything else is handed to getJsonToken.
 static inline enum jtokentype nextToken(std::string& tokenVal, const char*& raw, const char* end)
 {
     const char* p = raw;
@@ -317,10 +333,29 @@ static inline enum jtokentype nextToken(std::string& tokenVal, const char*& raw,
         case ']': structural = JTOK_ARR_CLOSE; break;
         case ':': structural = JTOK_COLON; break;
         case ',': structural = JTOK_COMMA; break;
+        case '"': {
+            const enum jtokentype tok = scanString(tokenVal, p, end);
+            if (tok == JTOK_STRING) raw = p;
+            return tok;
+            }
+        case '-':
+        case '0':
+        case '1':
+        case '2':
+        case '3':
+        case '4':
+        case '5':
+        case '6':
+        case '7':
+        case '8':
+        case '9': {
+            const enum jtokentype tok = scanNumber(tokenVal, p, end);
+            if (tok == JTOK_NUMBER) raw = p;
+            return tok;
+            }
         default: break;
         }
         if (structural != JTOK_NONE) {
-            tokenVal.clear();
             raw = p + 1;
             return structural;
         }
