@@ -6,6 +6,7 @@
 #ifndef BITCOIN_UNIVALUE_INCLUDE_UNIVALUE_UTFFILTER_H
 #define BITCOIN_UNIVALUE_INCLUDE_UNIVALUE_UTFFILTER_H
 
+#include <cstddef>
 #include <string>
 
 /**
@@ -45,6 +46,15 @@ public:
             codepoint |= (ch & 0x3f) << state;
             if (state == 0)
                 push_back_u(codepoint);
+        }
+    }
+    // Write a run of 7-bit ASCII characters
+    void push_back_run(const char* data, size_t len)
+    {
+        if (state == 0) {
+            str.append(data, len);
+        } else {
+            for (size_t i = 0; i < len; ++i) push_back(static_cast<unsigned char>(data[i]));
         }
     }
     // Write codepoint directly, possibly collating surrogate pairs
