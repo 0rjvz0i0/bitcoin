@@ -5,6 +5,8 @@
 
 #include <univalue.h>
 
+#include <charconv>
+#include <cmath>
 #include <iomanip>
 #include <map>
 #include <sstream>
@@ -56,24 +58,35 @@ void UniValue::setNumStr(std::string str)
 
 void UniValue::setInt(uint64_t val_)
 {
-    std::ostringstream oss;
-
-    oss << val_;
-
-    return setNumStr(oss.str());
+    // Decimal digits are always a valid JSON number, no need to validate.
+    char buf[24];
+    const auto res = std::to_chars(buf, buf + sizeof(buf), val_);
+    clear();
+    typ = VNUM;
+    val.assign(buf, res.ptr);
 }
 
 void UniValue::setInt(int64_t val_)
 {
-    std::ostringstream oss;
-
-    oss << val_;
-
-    return setNumStr(oss.str());
+    char buf[24];
+    const auto res = std::to_chars(buf, buf + sizeof(buf), val_);
+    clear();
+    typ = VNUM;
+    val.assign(buf, res.ptr);
 }
 
 void UniValue::setFloat(double val_)
 {
+    if (std::isfinite(val_)) {
+        // Same as streaming with setprecision(16); finite output is always a valid JSON number.
+        char buf[64];
+        const auto res = std::to_chars(buf, buf + sizeof(buf), val_, std::chars_format::general, 16);
+        clear();
+        typ = VNUM;
+        val.assign(buf, res.ptr);
+        return;
+    }
+
     std::ostringstream oss;
 
     oss << std::setprecision(16) << val_;

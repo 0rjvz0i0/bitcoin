@@ -5,7 +5,9 @@
 
 #include <univalue.h>
 
+#include <charconv>
 #include <cstring>
+#include <system_error>
 #include <locale>
 #include <optional>
 #include <sstream>
@@ -32,6 +34,18 @@ std::optional<double> ParseDouble(const std::string& str)
         return std::nullopt;
     if (str.size() >= 2 && str[0] == '0' && str[1] == 'x') // No hexadecimal floats allowed
         return std::nullopt;
+    // Fast path for plain decimal numbers; anything else (hex, inf, nan,
+    // out of range, trailing garbage) is left to the stream parser below.
+    {
+        const char* first = str.data();
+        const char* last = first + str.size();
+        const char* digit = first + (*first == '-');
+        if (digit != last && *digit >= '0' && *digit <= '9') {
+            double fast_result;
+            const auto [ptr, ec] = std::from_chars(first, last, fast_result);
+            if (ec == std::errc{} && ptr == last) return fast_result;
+        }
+    }
     std::istringstream text(str);
     text.imbue(std::locale::classic());
     double result;
