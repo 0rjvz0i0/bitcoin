@@ -5,8 +5,22 @@
 #include <univalue.h>
 #include <univalue_escapes.h>
 
+#include <algorithm>
+#include <cstdint>
+#include <cstring>
 #include <string>
 #include <vector>
+
+// Returns true if any of the 8 bytes in x needs escaping (a control character,
+// '"', '\\' or 0x7f).
+static inline bool has_escape(uint64_t x)
+{
+    constexpr uint64_t ones = 0x0101010101010101ULL;
+    constexpr uint64_t highs = 0x8080808080808080ULL;
+    const auto has_zero = [](uint64_t v) { return (v - ones) & ~v & highs; };
+    const uint64_t control = (x - ones * 0x20) & ~x & highs;
+    return (control | has_zero(x ^ (ones * '"')) | has_zero(x ^ (ones * '\\')) | has_zero(x ^ (ones * 0x7f))) != 0;
+}
 
 // Appends the quoted and escaped form of inS to outS.
 static void append_json_string(const std::string& inS, std::string& outS)
@@ -14,16 +28,30 @@ static void append_json_string(const std::string& inS, std::string& outS)
     outS += '"';
 
     const size_t size = inS.size();
+    const char* const data = inS.data();
     size_t run_start = 0;
-    for (size_t i = 0; i < size; i++) {
-        const char *escStr = escapes[static_cast<unsigned char>(inS[i])];
-        if (escStr) {
-            outS.append(inS, run_start, i - run_start);
-            outS += escStr;
-            run_start = i + 1;
+    size_t i = 0;
+    while (i < size) {
+        // Skip blocks of 8 bytes that need no escaping.
+        if (size - i >= 8) {
+            uint64_t block;
+            std::memcpy(&block, data + i, sizeof(block));
+            if (!has_escape(block)) {
+                i += 8;
+                continue;
+            }
+        }
+        const size_t block_end = i + std::min<size_t>(8, size - i);
+        for (; i < block_end; i++) {
+            const char *escStr = escapes[static_cast<unsigned char>(data[i])];
+            if (escStr) {
+                outS.append(data + run_start, i - run_start);
+                outS += escStr;
+                run_start = i + 1;
+            }
         }
     }
-    outS.append(inS, run_start, size - run_start);
+    outS.append(data + run_start, size - run_start);
 
     outS += '"';
 }
