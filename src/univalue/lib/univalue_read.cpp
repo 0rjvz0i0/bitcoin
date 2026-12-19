@@ -353,6 +353,24 @@ static inline enum jtokentype nextToken(std::string& tokenVal, const char*& raw,
             if (tok == JTOK_NUMBER) raw = p;
             return tok;
             }
+        case 'n':
+            if (end - p >= 4 && std::memcmp(p, "null", 4) == 0) {
+                raw = p + 4;
+                return JTOK_KW_NULL;
+            }
+            break;
+        case 't':
+            if (end - p >= 4 && std::memcmp(p, "true", 4) == 0) {
+                raw = p + 4;
+                return JTOK_KW_TRUE;
+            }
+            break;
+        case 'f':
+            if (end - p >= 5 && std::memcmp(p, "false", 5) == 0) {
+                raw = p + 5;
+                return JTOK_KW_FALSE;
+            }
+            break;
         default: break;
         }
         if (structural != JTOK_NONE) {
@@ -528,28 +546,27 @@ bool UniValue::read_impl(std::string_view str_in)
         case JTOK_KW_NULL:
         case JTOK_KW_TRUE:
         case JTOK_KW_FALSE: {
-            UniValue tmpVal;
-            switch (tok) {
-            case JTOK_KW_NULL:
-                // do nothing more
-                break;
-            case JTOK_KW_TRUE:
-                tmpVal.setBool(true);
-                break;
-            case JTOK_KW_FALSE:
-                tmpVal.setBool(false);
-                break;
-            default: /* impossible */ break;
-            }
-
             if (!stack.size()) {
+                UniValue tmpVal;
+                if (tok != JTOK_KW_NULL)
+                    tmpVal.setBool(tok == JTOK_KW_TRUE);
                 *this = std::move(tmpVal);
                 break;
             }
 
             UniValue *top = stack.back();
             reserveFirst(top->values);
-            top->values.push_back(std::move(tmpVal));
+            switch (tok) {
+            case JTOK_KW_TRUE:
+                top->values.emplace_back(VBOOL, "1");
+                break;
+            case JTOK_KW_FALSE:
+                top->values.emplace_back(VBOOL);
+                break;
+            default:
+                top->values.emplace_back();
+                break;
+            }
 
             setExpect(NOT_VALUE);
             break;
