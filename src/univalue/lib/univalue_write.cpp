@@ -210,6 +210,27 @@ static void append_json_string(const std::string& inS, UniValueOutput& out)
         out.cur = p;
         return;
     }
+    if (size <= 128) {
+        // A short string is escaped byte by byte into room for the worst case.
+        // An escape is either two bytes (\n, \", ...) or six bytes (\u00XX).
+        char* p = out.reserve(size * 6 + 2);
+        *p++ = '"';
+        for (size_t i = 0; i < size; i++) {
+            const char* const escStr = escapes[static_cast<unsigned char>(data[i])];
+            if (!escStr) {
+                *p++ = data[i];
+            } else if (escStr[1] == 'u') {
+                std::memcpy(p, escStr, 6);
+                p += 6;
+            } else {
+                std::memcpy(p, escStr, 2);
+                p += 2;
+            }
+        }
+        *p++ = '"';
+        out.cur = p;
+        return;
+    }
     out.put('"');
     size_t run_start = 0;
     size_t i = 0;
@@ -323,18 +344,23 @@ void UniValue::writeArray(unsigned int prettyIndent, unsigned int indentLevel, U
         s.put(']');
         return;
     }
-    if (prettyIndent)
-        s.newline_indent(false, prettyIndent * indentLevel);
-
-    for (unsigned int i = 0; i < values.size(); i++) {
-        values[i].writeValue(prettyIndent, indentLevel + 1, s);
-        const bool more = i != (values.size() - 1);
-        if (prettyIndent) {
-            if (more)
-                s.newline_indent(true, prettyIndent * indentLevel);
-            else
-                s.newline_indent(false, prettyIndent * (indentLevel - 1));
-        } else if (more) {
+    // The output goes through char pointers, so read the bounds only once.
+    const UniValue* it = values.data();
+    const UniValue* const last = it + values.size();
+    if (prettyIndent) {
+        const size_t inner = prettyIndent * indentLevel;
+        const size_t outer = prettyIndent * (indentLevel - 1);
+        s.newline_indent(false, inner);
+        for (;;) {
+            it->writeValue(prettyIndent, indentLevel + 1, s);
+            if (++it == last) break;
+            s.newline_indent(true, inner);
+        }
+        s.newline_indent(false, outer);
+    } else {
+        for (;;) {
+            it->writeValue(0, indentLevel + 1, s);
+            if (++it == last) break;
             s.put(',');
         }
     }
@@ -352,19 +378,26 @@ void UniValue::writeObject(unsigned int prettyIndent, unsigned int indentLevel, 
         s.put('}');
         return;
     }
-    if (prettyIndent)
-        s.newline_indent(false, prettyIndent * indentLevel);
-
-    for (unsigned int i = 0; i < keys.size(); i++) {
-        // In compact output the comma separating this member from the previous
-        // one is written together with the key.
-        append_json_key(keys[i], s, i != 0 && !prettyIndent, prettyIndent != 0);
-        values[i].writeValue(prettyIndent, indentLevel + 1, s);
-        if (prettyIndent) {
-            if (i != (values.size() - 1))
-                s.newline_indent(true, prettyIndent * indentLevel);
-            else
-                s.newline_indent(false, prettyIndent * (indentLevel - 1));
+    // The output goes through char pointers, so read the bounds only once.
+    const std::string* const key_data = keys.data();
+    const UniValue* const value_data = values.data();
+    const size_t count = keys.size();
+    const size_t last = values.size() - 1;
+    if (prettyIndent) {
+        const size_t inner = prettyIndent * indentLevel;
+        const size_t outer = prettyIndent * (indentLevel - 1);
+        s.newline_indent(false, inner);
+        for (size_t i = 0; i < count; i++) {
+            append_json_key(key_data[i], s, false, true);
+            value_data[i].writeValue(prettyIndent, indentLevel + 1, s);
+            s.newline_indent(i != last, i != last ? inner : outer);
+        }
+    } else {
+        // The comma separating a member from the previous one is written
+        // together with the key.
+        for (size_t i = 0; i < count; i++) {
+            append_json_key(key_data[i], s, i != 0, false);
+            value_data[i].writeValue(0, indentLevel + 1, s);
         }
     }
 
