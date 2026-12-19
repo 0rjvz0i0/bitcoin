@@ -467,6 +467,31 @@ static inline void reserveFirst(std::vector<T>& vec)
     if (vec.capacity() == 0) vec.reserve(sizeof(T) > 64 ? 11 : 13);
 }
 
+// Reads the plain string (see skipPlain) or the number at raw, which is not at
+// the end. On success, returns its token, sets view to its text and advances
+// raw past it. Otherwise returns JTOK_NONE and leaves raw alone.
+static inline enum jtokentype scanPlainScalar(std::string_view& view, const char*& raw, const char* end)
+{
+    const char* p = raw;
+    if (*p == '"') {
+        const char* const start = p + 1;
+        const char* const stop = skipPlain(start, end);
+        if (stop == end || *stop != '"')
+            return JTOK_NONE;
+        view = std::string_view{start, static_cast<size_t>(stop - start)};
+        raw = stop + 1;
+        return JTOK_STRING;
+    }
+    if (*p == '-' || json_isdigit(*p)) {
+        if (scanNumber(p, end) != JTOK_NUMBER)
+            return JTOK_NONE;
+        view = std::string_view{raw, static_cast<size_t>(p - raw)};
+        raw = p;
+        return JTOK_NUMBER;
+    }
+    return JTOK_NONE;
+}
+
 enum expect_bits : unsigned {
     EXP_OBJ_NAME = (1U << 0),
     EXP_COLON = (1U << 1),
@@ -504,19 +529,57 @@ bool UniValue::read_impl(std::string_view str_in)
     enum jtokentype last_tok = JTOK_NONE;
     const char* raw{str_in.data()};
     const char* end{raw + str_in.size()};
+
     do {
         last_tok = tok;
 
         // The comma after a value is by far the most common token that needs
-        // no further processing: handle it here, with the same effect as going
-        // through the token switch below.
+        // no further processing. The members of an object and the elements of
+        // an array that follow it, as long as their keys and values are plain
+        // strings or numbers, are read here too, with the same effect as going
+        // through the token switch below. Anything else is left to it.
         if (expectMask == EXP_NOT_VALUE) {
-            while (raw < end && json_isspace(*raw))
+            UniValue* const top = stack.back();
+            const bool isObj = top->typ == VOBJ;
+            for (;;) {
+                while (raw < end && json_isspace(*raw))
+                    raw++;
+                if (raw >= end || *raw != ',')
+                    break;
                 raw++;
-            if (raw < end && *raw == ',') {
-                raw++;
-                expectMask = stack.back()->typ == VOBJ ? EXP_OBJ_NAME : EXP_ARR_VALUE;
                 last_tok = JTOK_COMMA;
+                while (raw < end && json_isspace(*raw))
+                    raw++;
+                if (raw >= end)
+                    break;
+                if (isObj) {
+                    expectMask = EXP_OBJ_NAME;
+                    if (*raw != '"' || scanPlainScalar(view, raw, end) != JTOK_STRING)
+                        break;
+                    reserveFirst(top->keys);
+                    top->keys.emplace_back(view.data(), view.size());
+                    // A key is followed by a colon and a value.
+                    while (raw < end && json_isspace(*raw))
+                        raw++;
+                    if (raw >= end || *raw != ':')
+                        return false;
+                    raw++;
+                    expectMask = EXP_VALUE;
+                    last_tok = JTOK_COLON;
+                    while (raw < end && json_isspace(*raw))
+                        raw++;
+                    if (raw >= end)
+                        break;
+                } else {
+                    expectMask = EXP_ARR_VALUE;
+                }
+                const enum jtokentype scalar = scanPlainScalar(view, raw, end);
+                if (scalar == JTOK_NONE)
+                    break;
+                reserveFirst(top->values);
+                top->values.emplace_back(scalar == JTOK_STRING ? VSTR : VNUM, view.data(), view.size());
+                expectMask = EXP_NOT_VALUE;
+                last_tok = scalar;
             }
         }
 
