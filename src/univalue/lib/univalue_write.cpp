@@ -347,19 +347,31 @@ void UniValue::writeArray(unsigned int prettyIndent, unsigned int indentLevel, U
     // The output goes through char pointers, so read the bounds only once.
     const UniValue* it = values.data();
     const UniValue* const last = it + values.size();
+    // Numbers, strings and null are written without going through writeValue.
+    const auto write_element = [&](const UniValue& v, unsigned int pretty) {
+        if (v.typ == VNUM) {
+            s.put(v.val.data(), v.val.size());
+        } else if (v.typ == VSTR) {
+            append_json_string(v.val, s);
+        } else if (v.typ == VNULL) {
+            s.put("null", 4);
+        } else {
+            v.writeValue(pretty, indentLevel + 1, s);
+        }
+    };
     if (prettyIndent) {
         const size_t inner = prettyIndent * indentLevel;
         const size_t outer = prettyIndent * (indentLevel - 1);
         s.newline_indent(false, inner);
         for (;;) {
-            it->writeValue(prettyIndent, indentLevel + 1, s);
+            write_element(*it, prettyIndent);
             if (++it == last) break;
             s.newline_indent(true, inner);
         }
         s.newline_indent(false, outer);
     } else {
         for (;;) {
-            it->writeValue(0, indentLevel + 1, s);
+            write_element(*it, 0);
             if (++it == last) break;
             s.put(',');
         }
@@ -383,13 +395,25 @@ void UniValue::writeObject(unsigned int prettyIndent, unsigned int indentLevel, 
     const UniValue* const value_data = values.data();
     const size_t count = keys.size();
     const size_t last = values.size() - 1;
+    // Numbers, strings and null are written without going through writeValue.
+    const auto write_member = [&](const UniValue& v, unsigned int pretty) {
+        if (v.typ == VNUM) {
+            s.put(v.val.data(), v.val.size());
+        } else if (v.typ == VSTR) {
+            append_json_string(v.val, s);
+        } else if (v.typ == VNULL) {
+            s.put("null", 4);
+        } else {
+            v.writeValue(pretty, indentLevel + 1, s);
+        }
+    };
     if (prettyIndent) {
         const size_t inner = prettyIndent * indentLevel;
         const size_t outer = prettyIndent * (indentLevel - 1);
         s.newline_indent(false, inner);
         for (size_t i = 0; i < count; i++) {
             append_json_key(key_data[i], s, false, true);
-            value_data[i].writeValue(prettyIndent, indentLevel + 1, s);
+            write_member(value_data[i], prettyIndent);
             s.newline_indent(i != last, i != last ? inner : outer);
         }
     } else {
@@ -397,7 +421,7 @@ void UniValue::writeObject(unsigned int prettyIndent, unsigned int indentLevel, 
         // together with the key.
         for (size_t i = 0; i < count; i++) {
             append_json_key(key_data[i], s, i != 0, false);
-            value_data[i].writeValue(0, indentLevel + 1, s);
+            write_member(value_data[i], 0);
         }
     }
 

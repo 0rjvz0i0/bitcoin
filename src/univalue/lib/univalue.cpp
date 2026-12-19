@@ -358,16 +358,55 @@ static inline bool keyEquals(const std::string& candidate, std::string_view key)
            std::memcmp(candidate.data(), key.data(), n) == 0;
 }
 
-bool UniValue::findKey(const std::string& key, size_t& retIdx) const
+template <typename T>
+static inline T loadWord(const char* p)
 {
-    for (size_t i = 0; i < keys.size(); i++) {
-        if (keyEquals(keys[i], key)) {
-            retIdx = i;
-            return true;
+    T x;
+    std::memcpy(&x, p, sizeof(x));
+    return x;
+}
+
+// Returns the index of the first of the count keys that equals key, or count
+// if there is none. Keys of 4 to 16 bytes are compared as two overlapping
+// words, which together cover every byte.
+static inline size_t findKeyIndex(const std::string* first, size_t count, std::string_view key)
+{
+    const size_t n = key.size();
+    const char* const kd = key.data();
+    if (n >= 8 && n <= 16) {
+        const uint64_t head = loadWord<uint64_t>(kd);
+        const uint64_t tail = loadWord<uint64_t>(kd + n - 8);
+        for (size_t i = 0; i < count; i++) {
+            const std::string& c = first[i];
+            if (c.size() == n && loadWord<uint64_t>(c.data()) == head &&
+                loadWord<uint64_t>(c.data() + n - 8) == tail) {
+                return i;
+            }
+        }
+    } else if (n >= 4 && n < 8) {
+        const uint32_t head = loadWord<uint32_t>(kd);
+        const uint32_t tail = loadWord<uint32_t>(kd + n - 4);
+        for (size_t i = 0; i < count; i++) {
+            const std::string& c = first[i];
+            if (c.size() == n && loadWord<uint32_t>(c.data()) == head &&
+                loadWord<uint32_t>(c.data() + n - 4) == tail) {
+                return i;
+            }
+        }
+    } else {
+        for (size_t i = 0; i < count; i++) {
+            if (keyEquals(first[i], key)) return i;
         }
     }
+    return count;
+}
 
-    return false;
+bool UniValue::findKey(const std::string& key, size_t& retIdx) const
+{
+    const size_t i = findKeyIndex(keys.data(), keys.size(), key);
+    if (i == keys.size()) return false;
+    retIdx = i;
+    return true;
 }
 
 bool UniValue::checkObject(const std::map<std::string,UniValue::VType>& t) const
@@ -437,13 +476,8 @@ const char *uvTypeName(UniValue::VType t)
 
 const UniValue& UniValue::find_value(std::string_view key) const
 {
-    const std::string* const first = keys.data();
-    const std::string* const last = first + keys.size();
-    for (const std::string* k = first; k != last; ++k) {
-        if (keyEquals(*k, key)) {
-            return values[k - first];
-        }
-    }
+    const size_t i = findKeyIndex(keys.data(), keys.size(), key);
+    if (i != keys.size()) return values[i];
     return NullUniValue;
 }
 
