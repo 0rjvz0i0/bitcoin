@@ -29,14 +29,19 @@ static inline bool has_escape(uint64_t x)
 
 #ifdef __SSE2__
 // Returns true if any of the 16 bytes at p needs escaping (same set as above).
-static inline bool has_escape_vec(const __m128i x)
+static inline unsigned escape_mask(const __m128i x)
 {
     const __m128i control = _mm_cmpeq_epi8(_mm_min_epu8(x, _mm_set1_epi8(0x1f)), x);
     const __m128i quote = _mm_cmpeq_epi8(x, _mm_set1_epi8('"'));
     const __m128i backslash = _mm_cmpeq_epi8(x, _mm_set1_epi8('\\'));
     const __m128i del = _mm_cmpeq_epi8(x, _mm_set1_epi8(0x7f));
     const __m128i any = _mm_or_si128(_mm_or_si128(control, quote), _mm_or_si128(backslash, del));
-    return _mm_movemask_epi8(any) != 0;
+    return static_cast<unsigned>(_mm_movemask_epi8(any));
+}
+
+static inline bool has_escape_vec(const __m128i x)
+{
+    return escape_mask(x) != 0;
 }
 
 static inline bool has_escape16(const char* p)
@@ -64,6 +69,15 @@ static inline uint32_t load32(const char* p)
 static inline void copy_bytes(char* dst, const char* src, size_t n)
 {
     if (n > 16) {
+#ifdef __SSE2__
+        if (n <= 32) {
+            const __m128i head = _mm_loadu_si128(reinterpret_cast<const __m128i*>(src));
+            const __m128i tail = _mm_loadu_si128(reinterpret_cast<const __m128i*>(src + n - 16));
+            _mm_storeu_si128(reinterpret_cast<__m128i*>(dst), head);
+            _mm_storeu_si128(reinterpret_cast<__m128i*>(dst + n - 16), tail);
+            return;
+        }
+#endif
         std::memcpy(dst, src, n);
     } else if (n >= 8) {
         const uint64_t head = load64(src);
@@ -119,6 +133,42 @@ static bool needs_escape(const char* p, size_t n)
     return false;
 }
 
+// Copies the n bytes at src to dst if none of them needs escaping and returns
+// true. Otherwise returns false; the bytes at dst are then unspecified. Only
+// the n bytes at dst are written. Strings of 16 bytes or more are checked and
+// copied in the same pass; the last block overlaps the previous one.
+static inline bool copy_if_plain(char* dst, const char* src, size_t n)
+{
+#ifdef __SSE2__
+    if (n >= 16) {
+        size_t i = 0;
+        for (; i + 16 < n; i += 16) {
+            const __m128i x = _mm_loadu_si128(reinterpret_cast<const __m128i*>(src + i));
+            if (has_escape_vec(x)) return false;
+            _mm_storeu_si128(reinterpret_cast<__m128i*>(dst + i), x);
+        }
+        const __m128i x = _mm_loadu_si128(reinterpret_cast<const __m128i*>(src + n - 16));
+        if (has_escape_vec(x)) return false;
+        _mm_storeu_si128(reinterpret_cast<__m128i*>(dst + n - 16), x);
+        return true;
+    }
+#endif
+#ifdef __SSE2__
+    if (n >= 8) {
+        // Two overlapping words cover every byte.
+        const uint64_t head = load64(src);
+        const uint64_t tail = load64(src + n - 8);
+        if (has_escape_vec(_mm_set_epi64x(static_cast<long long>(tail), static_cast<long long>(head)))) return false;
+        std::memcpy(dst, &head, sizeof(head));
+        std::memcpy(dst + n - 8, &tail, sizeof(tail));
+        return true;
+    }
+#endif
+    if (needs_escape(src, n)) return false;
+    copy_bytes(dst, src, n);
+    return true;
+}
+
 // Output buffer of write(): bytes are stored through a cursor into a buffer
 // that starts on the stack and moves to the heap when it runs out of room.
 // The buffer is never zero-filled; finish() copies the bytes written into the
@@ -155,7 +205,7 @@ struct UniValueOutput {
     // Writes an optional comma, a newline and n spaces.
     void newline_indent(bool comma, size_t n)
     {
-        static constexpr size_t block = 64;
+        static constexpr size_t block = 32;
         char* p = reserve(n + block + 2);
         if (comma) *p++ = ',';
         *p++ = '\n';
@@ -191,7 +241,7 @@ private:
     void grow(size_t n)
     {
         const size_t used = cur - begin;
-        const size_t new_size = std::max<size_t>((end - begin) * 4, used + n);
+        const size_t new_size = std::max<size_t>((end - begin) * 8, used + n);
         std::unique_ptr<char[]> bigger{new char[new_size]};
         for (size_t off = 0; off < used; off += copy_block)
             std::memcpy(bigger.get() + off, begin + off, std::min<size_t>(copy_block, used - off));
@@ -210,35 +260,59 @@ private:
     char inline_buf[1024];
 };
 
+// Writes the escape sequence escStr, which is either two bytes (\n, \", ...)
+// or six bytes (\u00XX), at p and returns the end of it.
+static inline char* put_escaped(char* p, const char* escStr)
+{
+    const size_t len = escStr[1] == 'u' ? 6 : 2;
+    std::memcpy(p, escStr, len);
+    return p + len;
+}
+
 // Appends the quoted and escaped form of inS to out.
 static void append_json_string(const std::string& inS, UniValueOutput& out)
 {
     const size_t size = inS.size();
     const char* const data = inS.data();
-    if (!needs_escape(data, size)) {
+    {
         char* p = out.reserve(size + 2);
-        *p++ = '"';
-        copy_bytes(p, data, size);
-        p += size;
-        *p++ = '"';
-        out.cur = p;
-        return;
+        if (copy_if_plain(p + 1, data, size)) {
+            p[0] = '"';
+            p[size + 1] = '"';
+            out.cur = p + size + 2;
+            return;
+        }
     }
     if (size <= 128) {
         // A short string is escaped byte by byte into room for the worst case.
         // An escape is either two bytes (\n, \", ...) or six bytes (\u00XX).
         char* p = out.reserve(size * 6 + 2);
         *p++ = '"';
-        for (size_t i = 0; i < size; i++) {
+        size_t i = 0;
+#ifdef __SSE2__
+        // Blocks of 16 bytes are stored as they are up to the first byte that
+        // needs escaping; the room for the worst case covers the whole block.
+        while (size - i >= 16) {
+            const __m128i x = _mm_loadu_si128(reinterpret_cast<const __m128i*>(data + i));
+            const unsigned mask = escape_mask(x);
+            _mm_storeu_si128(reinterpret_cast<__m128i*>(p), x);
+            if (!mask) {
+                p += 16;
+                i += 16;
+                continue;
+            }
+            const unsigned plain = __builtin_ctz(mask);
+            p += plain;
+            i += plain;
+            p = put_escaped(p, escapes[static_cast<unsigned char>(data[i++])]);
+        }
+#endif
+        for (; i < size; i++) {
             const char* const escStr = escapes[static_cast<unsigned char>(data[i])];
             if (!escStr) {
                 *p++ = data[i];
-            } else if (escStr[1] == 'u') {
-                std::memcpy(p, escStr, 6);
-                p += 6;
             } else {
-                std::memcpy(p, escStr, 2);
-                p += 2;
+                p = put_escaped(p, escStr);
             }
         }
         *p++ = '"';
@@ -286,17 +360,18 @@ static void append_json_key(const std::string& key, UniValueOutput& out, bool co
 {
     const size_t size = key.size();
     const char* const data = key.data();
-    if (!needs_escape(data, size)) {
+    {
         char* p = out.reserve(size + 5);
         if (comma) *p++ = ',';
         *p++ = '"';
-        copy_bytes(p, data, size);
-        p += size;
-        *p++ = '"';
-        *p++ = ':';
-        if (pretty) *p++ = ' ';
-        out.cur = p;
-        return;
+        if (copy_if_plain(p, data, size)) {
+            p += size;
+            *p++ = '"';
+            *p++ = ':';
+            if (pretty) *p++ = ' ';
+            out.cur = p;
+            return;
+        }
     }
     if (comma) out.put(',');
     append_json_string(key, out);

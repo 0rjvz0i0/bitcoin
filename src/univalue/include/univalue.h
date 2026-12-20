@@ -132,7 +132,11 @@ private:
     void assignInt(int64_t val_);
     void assignFloat(double val_);
 
-    void checkType(const VType& expected) const;
+    void checkType(const VType& expected) const
+    {
+        if (typ != expected) throwTypeError(expected);
+    }
+    [[noreturn]] void throwTypeError(const VType& expected) const;
     bool findKey(const std::string& key, size_t& retIdx) const;
     void writeValue(unsigned int prettyIndent, unsigned int indentLevel, UniValueOutput& s) const;
     void writeArray(unsigned int prettyIndent, unsigned int indentLevel, UniValueOutput& s) const;
