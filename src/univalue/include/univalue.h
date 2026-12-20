@@ -9,6 +9,7 @@
 #include <charconv>
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <map>
 #include <stdexcept>
 #include <string>
@@ -19,6 +20,8 @@
 #include <vector>
 
 struct UniValueOutput;
+class UniValue;
+extern const UniValue NullUniValue;
 
 // NOLINTNEXTLINE(misc-no-recursion)
 class UniValue {
@@ -81,12 +84,17 @@ public:
     void getObjMap(std::map<std::string,UniValue>& kv) const;
     bool checkObject(const std::map<std::string,UniValue::VType>& memberTypes) const;
     const UniValue& operator[](const std::string& key) const;
-    const UniValue& operator[](size_t index) const;
+    const UniValue& operator[](size_t index) const
+    {
+        if ((typ != VOBJ && typ != VARR) || index >= values.size())
+            return NullUniValue;
+        return values[index];
+    }
     bool exists(const std::string& key) const { size_t i; return findKey(key, i); }
 
     bool isNull() const { return (typ == VNULL); }
-    bool isTrue() const { return (typ == VBOOL) && (val == "1"); }
-    bool isFalse() const { return (typ == VBOOL) && (val != "1"); }
+    bool isTrue() const { return (typ == VBOOL) && valIsOne(); }
+    bool isFalse() const { return (typ == VBOOL) && !valIsOne(); }
     bool isBool() const { return (typ == VBOOL); }
     bool isStr() const { return (typ == VSTR); }
     bool isNum() const { return (typ == VNUM); }
@@ -138,6 +146,56 @@ private:
     }
     [[noreturn]] void throwTypeError(const VType& expected) const;
     bool findKey(const std::string& key, size_t& retIdx) const;
+    bool valIsOne() const { return val.size() == 1 && val[0] == '1'; }
+    [[noreturn]] void throwNotContainer() const;
+
+    template <typename T>
+    static T loadWord(const char* p)
+    {
+        T x;
+        std::memcpy(&x, p, sizeof(x));
+        return x;
+    }
+
+    // Returns the index of the first of the count keys that equals key, or count
+    // if there is none. Keys of 4 to 16 bytes are compared as two overlapping
+    // words, which together cover every byte.
+    static size_t findKeyIndex(const std::string* first, size_t count, std::string_view key)
+    {
+        const size_t n = key.size();
+        const char* const kd = key.data();
+        if (n >= 8 && n <= 16) {
+            const uint64_t head = loadWord<uint64_t>(kd);
+            const uint64_t tail = loadWord<uint64_t>(kd + n - 8);
+            for (size_t i = 0; i < count; i++) {
+                const std::string& c = first[i];
+                if (c.size() == n && loadWord<uint64_t>(c.data()) == head &&
+                    loadWord<uint64_t>(c.data() + n - 8) == tail) {
+                    return i;
+                }
+            }
+        } else if (n >= 4 && n < 8) {
+            const uint32_t head = loadWord<uint32_t>(kd);
+            const uint32_t tail = loadWord<uint32_t>(kd + n - 4);
+            for (size_t i = 0; i < count; i++) {
+                const std::string& c = first[i];
+                if (c.size() == n && loadWord<uint32_t>(c.data()) == head &&
+                    loadWord<uint32_t>(c.data() + n - 4) == tail) {
+                    return i;
+                }
+            }
+        } else {
+            for (size_t i = 0; i < count; i++) {
+                const std::string& c = first[i];
+                if (c.size() == n && (n == 0 || (c[0] == kd[0] && c[n - 1] == kd[n - 1] &&
+                                                 std::memcmp(c.data(), kd, n) == 0))) {
+                    return i;
+                }
+            }
+        }
+        return count;
+    }
+
     void writeValue(unsigned int prettyIndent, unsigned int indentLevel, UniValueOutput& s) const;
     void writeArray(unsigned int prettyIndent, unsigned int indentLevel, UniValueOutput& s) const;
     void writeObject(unsigned int prettyIndent, unsigned int indentLevel, UniValueOutput& s) const;
@@ -147,19 +205,50 @@ private:
 public:
     // Strict type-specific getters, these throw std::runtime_error if the
     // value is of unexpected type
-    const std::vector<std::string>& getKeys() const;
-    const std::vector<UniValue>& getValues() const;
+    const std::vector<std::string>& getKeys() const
+    {
+        checkType(VOBJ);
+        return keys;
+    }
+    const std::vector<UniValue>& getValues() const
+    {
+        if (typ != VOBJ && typ != VARR) throwNotContainer();
+        return values;
+    }
     template <typename Int>
     Int getInt() const;
-    bool get_bool() const;
-    const std::string& get_str() const;
+    bool get_bool() const
+    {
+        checkType(VBOOL);
+        return valIsOne();
+    }
+    const std::string& get_str() const
+    {
+        checkType(VSTR);
+        return val;
+    }
     double get_real() const;
-    const UniValue& get_obj() const;
-    const UniValue& get_array() const;
+    const UniValue& get_obj() const
+    {
+        checkType(VOBJ);
+        return *this;
+    }
+    const UniValue& get_array() const
+    {
+        checkType(VARR);
+        return *this;
+    }
 
     enum VType type() const { return getType(); }
     const UniValue& find_value(std::string_view key) const;
 };
+
+inline const UniValue& UniValue::find_value(std::string_view key) const
+{
+    const size_t i = findKeyIndex(keys.data(), keys.size(), key);
+    if (i != keys.size()) return values[i];
+    return NullUniValue;
+}
 
 template <class It>
 void UniValue::push_backV(It first, It last)

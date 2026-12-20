@@ -59,29 +59,9 @@ std::optional<double> ParseDouble(const std::string& str)
 }
 }
 
-const std::vector<std::string>& UniValue::getKeys() const
+void UniValue::throwNotContainer() const
 {
-    checkType(VOBJ);
-    return keys;
-}
-
-const std::vector<UniValue>& UniValue::getValues() const
-{
-    if (typ != VOBJ && typ != VARR)
-        throw std::runtime_error("JSON value is not an object or array as expected");
-    return values;
-}
-
-bool UniValue::get_bool() const
-{
-    checkType(VBOOL);
-    return isTrue();
-}
-
-const std::string& UniValue::get_str() const
-{
-    checkType(VSTR);
-    return getValStr();
+    throw std::runtime_error("JSON value is not an object or array as expected");
 }
 
 double UniValue::get_real() const
@@ -93,14 +73,3 @@ double UniValue::get_real() const
     throw std::runtime_error("JSON double out of range");
 }
 
-const UniValue& UniValue::get_obj() const
-{
-    checkType(VOBJ);
-    return *this;
-}
-
-const UniValue& UniValue::get_array() const
-{
-    checkType(VARR);
-    return *this;
-}

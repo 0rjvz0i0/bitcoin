@@ -347,60 +347,6 @@ void UniValue::getObjMap(std::map<std::string,UniValue>& kv) const
         kv[keys[i]] = values[i];
 }
 
-// Keys in an object frequently share a length or a prefix, so reject on the
-// first and last characters before falling back to a full comparison.
-static inline bool keyEquals(const std::string& candidate, std::string_view key)
-{
-    const size_t n = key.size();
-    if (candidate.size() != n) return false;
-    if (n == 0) return true;
-    return candidate[0] == key[0] && candidate[n - 1] == key[n - 1] &&
-           std::memcmp(candidate.data(), key.data(), n) == 0;
-}
-
-template <typename T>
-static inline T loadWord(const char* p)
-{
-    T x;
-    std::memcpy(&x, p, sizeof(x));
-    return x;
-}
-
-// Returns the index of the first of the count keys that equals key, or count
-// if there is none. Keys of 4 to 16 bytes are compared as two overlapping
-// words, which together cover every byte.
-static inline size_t findKeyIndex(const std::string* first, size_t count, std::string_view key)
-{
-    const size_t n = key.size();
-    const char* const kd = key.data();
-    if (n >= 8 && n <= 16) {
-        const uint64_t head = loadWord<uint64_t>(kd);
-        const uint64_t tail = loadWord<uint64_t>(kd + n - 8);
-        for (size_t i = 0; i < count; i++) {
-            const std::string& c = first[i];
-            if (c.size() == n && loadWord<uint64_t>(c.data()) == head &&
-                loadWord<uint64_t>(c.data() + n - 8) == tail) {
-                return i;
-            }
-        }
-    } else if (n >= 4 && n < 8) {
-        const uint32_t head = loadWord<uint32_t>(kd);
-        const uint32_t tail = loadWord<uint32_t>(kd + n - 4);
-        for (size_t i = 0; i < count; i++) {
-            const std::string& c = first[i];
-            if (c.size() == n && loadWord<uint32_t>(c.data()) == head &&
-                loadWord<uint32_t>(c.data() + n - 4) == tail) {
-                return i;
-            }
-        }
-    } else {
-        for (size_t i = 0; i < count; i++) {
-            if (keyEquals(first[i], key)) return i;
-        }
-    }
-    return count;
-}
-
 bool UniValue::findKey(const std::string& key, size_t& retIdx) const
 {
     const size_t i = findKeyIndex(keys.data(), keys.size(), key);
@@ -441,16 +387,6 @@ const UniValue& UniValue::operator[](const std::string& key) const
     return values.at(index);
 }
 
-const UniValue& UniValue::operator[](size_t index) const
-{
-    if (typ != VOBJ && typ != VARR)
-        return NullUniValue;
-    if (index >= values.size())
-        return NullUniValue;
-
-    return values[index];
-}
-
 void UniValue::throwTypeError(const VType& expected) const
 {
     throw type_error{"JSON value of type " + std::string{uvTypeName(typ)} + " is not of expected type " +
@@ -470,13 +406,6 @@ const char *uvTypeName(UniValue::VType t)
 
     // not reached
     return nullptr;
-}
-
-const UniValue& UniValue::find_value(std::string_view key) const
-{
-    const size_t i = findKeyIndex(keys.data(), keys.size(), key);
-    if (i != keys.size()) return values[i];
-    return NullUniValue;
 }
 
 void UniValue::reserve(size_t new_cap)
