@@ -173,7 +173,17 @@ struct UniValueOutput {
         }
         cur = p + n;
     }
-    std::string finish() const { return std::string(begin, cur - begin); }
+    std::string finish() const
+    {
+        std::string result;
+        result.reserve(cur - begin);
+        for (const char* p = begin; p != cur;) {
+            const size_t chunk = std::min<size_t>(copy_block, cur - p);
+            result.append(p, chunk);
+            p += chunk;
+        }
+        return result;
+    }
 
     char* cur;
 
@@ -183,12 +193,16 @@ private:
         const size_t used = cur - begin;
         const size_t new_size = std::max<size_t>((end - begin) * 4, used + n);
         std::unique_ptr<char[]> bigger{new char[new_size]};
-        std::memcpy(bigger.get(), begin, used);
+        for (size_t off = 0; off < used; off += copy_block)
+            std::memcpy(bigger.get() + off, begin + off, std::min<size_t>(copy_block, used - off));
         heap = std::move(bigger);
         begin = heap.get();
         cur = begin + used;
         end = begin + new_size;
     }
+
+    // Large copies are made in blocks of this size.
+    static constexpr size_t copy_block = 1024;
 
     char* begin;
     char* end;
