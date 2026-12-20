@@ -134,6 +134,16 @@ private:
             return std::string(std::forward<Ref>(v));
         }
     }
+    // Containers are usually filled with several elements: start with a small
+    // capacity instead of reallocating at sizes 1, 2, 4 and 8. Sized so that the
+    // values of most containers fit without reallocating, while a vector of
+    // values stays within the allocator's small-block cache.
+    template <typename T>
+    static void reserveInitial(std::vector<T>& vec)
+    {
+        if (vec.capacity() == 0) vec.reserve(sizeof(T) > 64 ? 11 : 13);
+    }
+
     // Store a number in val and make this a number. They do not clear keys and
     // values, which the callers have to do unless the value is new.
     void assignInt(uint64_t val_);
@@ -248,6 +258,39 @@ inline const UniValue& UniValue::find_value(std::string_view key) const
     const size_t i = findKeyIndex(keys.data(), keys.size(), key);
     if (i != keys.size()) return values[i];
     return NullUniValue;
+}
+
+inline void UniValue::push_back(UniValue val)
+{
+    checkType(VARR);
+
+    reserveInitial(values);
+    values.push_back(std::move(val));
+}
+
+inline void UniValue::pushKVEnd(std::string key, UniValue val)
+{
+    checkType(VOBJ);
+
+    reserveInitial(keys);
+    reserveInitial(values);
+    keys.push_back(std::move(key));
+    values.push_back(std::move(val));
+}
+
+inline void UniValue::pushKV(std::string key, UniValue val)
+{
+    checkType(VOBJ);
+
+    const size_t idx = findKeyIndex(keys.data(), keys.size(), key);
+    if (idx != keys.size()) {
+        values[idx] = std::move(val);
+        return;
+    }
+    reserveInitial(keys);
+    reserveInitial(values);
+    keys.push_back(std::move(key));
+    values.push_back(std::move(val));
 }
 
 template <class It>
