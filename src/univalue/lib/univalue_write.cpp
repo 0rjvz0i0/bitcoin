@@ -269,20 +269,11 @@ static inline char* put_escaped(char* p, const char* escStr)
     return p + len;
 }
 
-// Appends the quoted and escaped form of inS to out.
-static void append_json_string(const std::string& inS, UniValueOutput& out)
+// Appends the quoted and escaped form of inS, which needs escaping, to out.
+__attribute__((noinline)) static void append_json_string_escaped(const std::string& inS, UniValueOutput& out)
 {
     const size_t size = inS.size();
     const char* const data = inS.data();
-    {
-        char* p = out.reserve(size + 2);
-        if (copy_if_plain(p + 1, data, size)) {
-            p[0] = '"';
-            p[size + 1] = '"';
-            out.cur = p + size + 2;
-            return;
-        }
-    }
     if (size <= 128) {
         // A short string is escaped byte by byte into room for the worst case.
         // An escape is either two bytes (\n, \", ...) or six bytes (\u00XX).
@@ -354,31 +345,50 @@ static void append_json_string(const std::string& inS, UniValueOutput& out)
     out.put('"');
 }
 
-// Appends an optional comma, the quoted and escaped key, the colon and, for
-// pretty output, a space.
-static void append_json_key(const std::string& key, UniValueOutput& out, bool comma, bool pretty)
+// Appends the quoted form of inS to out. Strings that need no escaping are
+// copied in place.
+static inline void append_json_string(const std::string& inS, UniValueOutput& out)
 {
-    const size_t size = key.size();
-    const char* const data = key.data();
-    {
-        char* p = out.reserve(size + 5);
-        if (comma) *p++ = ',';
-        *p++ = '"';
-        if (copy_if_plain(p, data, size)) {
-            p += size;
-            *p++ = '"';
-            *p++ = ':';
-            if (pretty) *p++ = ' ';
-            out.cur = p;
-            return;
-        }
+    const size_t size = inS.size();
+    char* p = out.reserve(size + 2);
+    if (copy_if_plain(p + 1, inS.data(), size)) {
+        p[0] = '"';
+        p[size + 1] = '"';
+        out.cur = p + size + 2;
+        return;
     }
+    append_json_string_escaped(inS, out);
+}
+
+// Appends an optional comma, the quoted key that needs escaping, the colon and,
+// for pretty output, a space.
+__attribute__((noinline)) static void append_json_key_escaped(const std::string& key, UniValueOutput& out, bool comma, bool pretty)
+{
     if (comma) out.put(',');
-    append_json_string(key, out);
+    append_json_string_escaped(key, out);
     if (pretty)
         out.put2(':', ' ');
     else
         out.put(':');
+}
+
+// Appends an optional comma, the quoted and escaped key, the colon and, for
+// pretty output, a space.
+static inline void append_json_key(const std::string& key, UniValueOutput& out, bool comma, bool pretty)
+{
+    const size_t size = key.size();
+    char* p = out.reserve(size + 5);
+    if (comma) *p++ = ',';
+    *p++ = '"';
+    if (copy_if_plain(p, key.data(), size)) {
+        p += size;
+        *p++ = '"';
+        *p++ = ':';
+        if (pretty) *p++ = ' ';
+        out.cur = p;
+        return;
+    }
+    append_json_key_escaped(key, out, comma, pretty);
 }
 
 std::string UniValue::write(unsigned int prettyIndent,
