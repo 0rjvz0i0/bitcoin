@@ -227,29 +227,35 @@ char* FormatFloat16(char* out, double val)
 } // namespace
 #endif // __SIZEOF_INT128__
 
-void UniValue::assignFloat(double val_)
+std::string UniValue::FloatStr(double val_)
 {
     if (std::isfinite(val_)) {
         // Same as streaming with setprecision(16); finite output is always a valid JSON number.
         char buf[64];
 #ifdef __SIZEOF_INT128__
         if (char* const fast_end = FormatFloat16(buf, val_)) {
-            typ = VNUM;
-            val.assign(buf, fast_end);
-            return;
+            return std::string(buf, fast_end);
         }
 #endif
         const auto res = std::to_chars(buf, buf + sizeof(buf), val_, std::chars_format::general, 16);
-        typ = VNUM;
-        val.assign(buf, res.ptr);
-        return;
+        return std::string(buf, res.ptr);
     }
 
     std::ostringstream oss;
 
     oss << std::setprecision(16) << val_;
 
-    return setNumStr(oss.str());
+    std::string str = oss.str();
+    if (!validNumStr(str)) {
+        throw std::runtime_error{"The string '" + str + "' is not a valid JSON number"};
+    }
+    return str;
+}
+
+void UniValue::assignFloat(double val_)
+{
+    val = FloatStr(val_);
+    typ = VNUM;
 }
 
 void UniValue::setFloat(double val_)

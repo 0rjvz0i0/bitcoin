@@ -46,15 +46,11 @@ public:
     UniValue(Ref&& v) : val(InitialStr<T>(std::forward<Ref>(v)))
     {
         // A new value is empty already: no need to clear it first.
-        if constexpr (std::is_floating_point_v<T>) {
-            assignFloat(v);
-        } else if constexpr (std::is_same_v<bool, T>) {
+        if constexpr (std::is_same_v<bool, T>) {
             typ = VBOOL;
             if (v) val = "1";
-        } else if constexpr (std::is_signed_v<T>) {
-            assignInt(int64_t{v});
-        } else if constexpr (std::is_unsigned_v<T>) {
-            assignInt(uint64_t{v});
+        } else if constexpr (std::is_floating_point_v<T> || std::is_signed_v<T> || std::is_unsigned_v<T>) {
+            typ = VNUM;
         } else {
             typ = VSTR;
         }
@@ -107,7 +103,8 @@ public:
     void push_backV(It first, It last);
 
     void pushKVEnd(std::string key, UniValue val);
-    void pushKV(std::string key, UniValue val);
+    void pushKV(const std::string& key, UniValue val) { pushKVImpl(key, std::move(val)); }
+    void pushKV(std::string&& key, UniValue val) { pushKVImpl(std::move(key), std::move(val)); }
     void pushKVs(UniValue obj);
 
     std::string write(unsigned int prettyIndent = 0,
@@ -122,14 +119,29 @@ private:
     std::vector<std::string> keys;
     std::vector<UniValue> values;
 
+    // The number text of an integer; decimal digits are always a valid JSON number.
+    template <typename Int>
+    static std::string IntStr(Int v)
+    {
+        char buf[24];
+        const auto res = std::to_chars(buf, buf + sizeof(buf), v);
+        return std::string(buf, res.ptr);
+    }
+    static std::string FloatStr(double v);
+
     // The initial text of a value built from v: the string itself for string
-    // types, empty for numbers and booleans.
+    // types, the number text for numbers, empty for booleans.
     template <typename T, typename Ref>
     static std::string InitialStr(Ref&& v)
     {
-        if constexpr (std::is_floating_point_v<T> || std::is_same_v<bool, T> || std::is_signed_v<T> ||
-                      std::is_unsigned_v<T>) {
+        if constexpr (std::is_same_v<bool, T>) {
             return std::string{};
+        } else if constexpr (std::is_floating_point_v<T>) {
+            return FloatStr(v);
+        } else if constexpr (std::is_signed_v<T>) {
+            return IntStr(int64_t{v});
+        } else if constexpr (std::is_unsigned_v<T>) {
+            return IntStr(uint64_t{v});
         } else {
             return std::string(std::forward<Ref>(v));
         }
@@ -143,6 +155,9 @@ private:
     {
         if (vec.capacity() == 0) vec.reserve(sizeof(T) > 64 ? 11 : 13);
     }
+
+    template <typename Key>
+    void pushKVImpl(Key&& key, UniValue&& val);
 
     // Store a number in val and make this a number. They do not clear keys and
     // values, which the callers have to do unless the value is new.
@@ -278,18 +293,22 @@ inline void UniValue::pushKVEnd(std::string key, UniValue val)
     values.push_back(std::move(val));
 }
 
-inline void UniValue::pushKV(std::string key, UniValue val)
+template <typename Key>
+inline void UniValue::pushKVImpl(Key&& key, UniValue&& val)
 {
     checkType(VOBJ);
 
-    const size_t idx = findKeyIndex(keys.data(), keys.size(), key);
-    if (idx != keys.size()) {
-        values[idx] = std::move(val);
-        return;
+    // The first member of an object cannot have a duplicate.
+    if (!keys.empty()) {
+        const size_t idx = findKeyIndex(keys.data(), keys.size(), key);
+        if (idx != keys.size()) {
+            values[idx] = std::move(val);
+            return;
+        }
     }
     reserveInitial(keys);
     reserveInitial(values);
-    keys.push_back(std::move(key));
+    keys.push_back(std::forward<Key>(key));
     values.push_back(std::move(val));
 }
 

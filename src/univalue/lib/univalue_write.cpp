@@ -454,6 +454,10 @@ void UniValue::writeArray(unsigned int prettyIndent, unsigned int indentLevel, U
             append_json_string(v.val, s);
         } else if (v.typ == VNULL) {
             s.put("null", 4);
+        } else if (v.typ == VOBJ) {
+            v.writeObject(pretty, indentLevel + 1, s);
+        } else if (v.typ == VARR) {
+            v.writeArray(pretty, indentLevel + 1, s);
         } else {
             v.writeValue(pretty, indentLevel + 1, s);
         }
@@ -502,6 +506,10 @@ void UniValue::writeObject(unsigned int prettyIndent, unsigned int indentLevel, 
             append_json_string(v.val, s);
         } else if (v.typ == VNULL) {
             s.put("null", 4);
+        } else if (v.typ == VOBJ) {
+            v.writeObject(pretty, indentLevel + 1, s);
+        } else if (v.typ == VARR) {
+            v.writeArray(pretty, indentLevel + 1, s);
         } else {
             v.writeValue(pretty, indentLevel + 1, s);
         }
