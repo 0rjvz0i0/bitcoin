@@ -538,20 +538,37 @@ bool UniValue::read_impl(std::string_view str_in)
         // an array that follow it, as long as their keys and values are plain
         // strings or numbers, are read here too, with the same effect as going
         // through the token switch below. Anything else is left to it.
-        if (expectMask == EXP_NOT_VALUE) {
+        // The first member of a container, the keywords null, true and false,
+        // the opening of nested containers and the closing of the container
+        // are handled here too.
+        bool restart = false;
+        if (tok == JTOK_OBJ_OPEN || tok == JTOK_ARR_OPEN || expectMask == EXP_NOT_VALUE) {
             UniValue* const top = stack.back();
             const bool isObj = top->typ == VOBJ;
+            bool first = tok == JTOK_OBJ_OPEN || tok == JTOK_ARR_OPEN;
             for (;;) {
-                while (raw < end && json_isspace(*raw))
-                    raw++;
-                if (raw >= end || *raw != ',')
-                    break;
-                raw++;
-                last_tok = JTOK_COMMA;
                 while (raw < end && json_isspace(*raw))
                     raw++;
                 if (raw >= end)
                     break;
+                if (!first && *raw == ',') {
+                    raw++;
+                    last_tok = JTOK_COMMA;
+                    while (raw < end && json_isspace(*raw))
+                        raw++;
+                    if (raw >= end)
+                        break;
+                } else if (*raw == (isObj ? '}' : ']')) {
+                    raw++;
+                    stack.pop_back();
+                    tok = isObj ? JTOK_OBJ_CLOSE : JTOK_ARR_CLOSE;
+                    expectMask = EXP_NOT_VALUE;
+                    restart = true;
+                    break;
+                } else if (!first) {
+                    break;
+                }
+                first = false;
                 if (isObj) {
                     expectMask = EXP_OBJ_NAME;
                     if (*raw != '"' || scanPlainScalar(view, raw, end) != JTOK_STRING)
@@ -574,14 +591,45 @@ bool UniValue::read_impl(std::string_view str_in)
                     expectMask = EXP_ARR_VALUE;
                 }
                 const enum jtokentype scalar = scanPlainScalar(view, raw, end);
-                if (scalar == JTOK_NONE)
+                if (scalar != JTOK_NONE) {
+                    reserveFirst(top->values);
+                    top->values.emplace_back(scalar == JTOK_STRING ? VSTR : VNUM, view.data(), view.size());
+                    last_tok = scalar;
+                } else if (*raw == '{' || *raw == '[') {
+                    const VType utyp = (*raw == '{' ? VOBJ : VARR);
+                    raw++;
+                    reserveFirst(top->values);
+                    top->values.emplace_back(utyp);
+                    stack.push_back(&(top->values.back()));
+                    if (stack.size() > MAX_JSON_DEPTH)
+                        return false;
+                    expectMask = (utyp == VOBJ ? EXP_OBJ_NAME : EXP_ARR_VALUE);
+                    tok = (utyp == VOBJ ? JTOK_OBJ_OPEN : JTOK_ARR_OPEN);
+                    restart = true;
                     break;
-                reserveFirst(top->values);
-                top->values.emplace_back(scalar == JTOK_STRING ? VSTR : VNUM, view.data(), view.size());
+                } else if (*raw == 'n' && end - raw >= 4 && std::memcmp(raw, "null", 4) == 0) {
+                    raw += 4;
+                    reserveFirst(top->values);
+                    top->values.emplace_back();
+                    last_tok = JTOK_KW_NULL;
+                } else if (*raw == 't' && end - raw >= 4 && std::memcmp(raw, "true", 4) == 0) {
+                    raw += 4;
+                    reserveFirst(top->values);
+                    top->values.emplace_back(VBOOL, "1", 1);
+                    last_tok = JTOK_KW_TRUE;
+                } else if (*raw == 'f' && end - raw >= 5 && std::memcmp(raw, "false", 5) == 0) {
+                    raw += 5;
+                    reserveFirst(top->values);
+                    top->values.emplace_back(VBOOL);
+                    last_tok = JTOK_KW_FALSE;
+                } else {
+                    break;
+                }
                 expectMask = EXP_NOT_VALUE;
-                last_tok = scalar;
             }
         }
+        if (restart)
+            continue;
 
         tok = nextToken(tokenVal, view, raw, end);
         if (tok == JTOK_NONE || tok == JTOK_ERR)
